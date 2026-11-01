@@ -10,8 +10,11 @@ export async function initNativePush(): Promise<void> {
     void fetch('/api/forum/push/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: token.value, platform: 'android' }),
+      body: JSON.stringify({ token: token.value, platform: Capacitor.getPlatform() }),
     }).catch(() => undefined);
+  });
+  PushNotifications.addListener('registrationError', (error) => {
+    console.warn('Push registration failed:', error);
   });
   PushNotifications.addListener('pushNotificationReceived', (notification) => {
     console.info('push received', notification);
