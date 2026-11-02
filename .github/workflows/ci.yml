@@ -252,6 +252,62 @@ jobs:
           path: frontend/dist
           if-no-files-found: error
 
+  # iOS 原生碼的編譯驗證。
+  #
+  # 這個 job 的存在理由與前面幾個不同：它不是「守住不變條件」，而是回答一個
+  # 沒有任何其他閘門能回答的問題 ——「這份 Swift 與 Xcode 專案設定真的編得過嗎」。
+  # 它擋的失效模式是 Xcode 設定與程式碼之間的漂移：把一個 Swift 檔從 target
+  # 的 Sources build phase 漏掉、把 entitlements 寫錯路徑、把 CapApp-SPM 的
+  # package product 名稱打錯 —— 這三種錯誤在 Windows 上用 `npx cap sync ios`
+  # 全部看不見，而它們正是「第一次在 Mac 上開專案才發現」的那一類。
+  #
+  # 刻意只做模擬器 + 不簽章：
+  #   - 簽章需要 Apple ID 與 provisioning profile，而 CI 不持有它們。任何
+  #     依賴簽章的建置步驟都會把這個 job 變成「只有有帳號的人跑得起來」，
+  #     那樣它就不是閘門而是裝飾。
+  #   - 因此這裡不帶 -allowProvisioningUpdates（build-ios.sh 帶了，那是給
+  #     真機用的），也不驗證 push entitlements —— APNs 的實際可達性只能在
+  #     有真實裝置與憑證時驗證，那是另一件事。
+  #
+  # 刻意用 -target 而不是 -scheme：專案沒有共用的 scheme（xcscheme 檔案
+  # 不在版控裡），而 -scheme 在沒有 scheme 檔案時會直接失敗。build-ios.sh
+  # 用的也是 -target，兩邊一致 —— CI 編譯的東西與本地指令編譯的東西相同。
+  ios:
+    name: ios (capacitor sync / xcodebuild iphonesimulator)
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 與 frontend job 同一條線：npm ci 而不是 npm install。
+      - name: 安裝相依
+        run: npm ci
+
+      # build:ios = npm run build（含 typecheck）+ 把 forum.html 複製成
+      # index.html —— 這一步的產物就是 Capacitor 要放進 ios/App/App/public
+      # 的東西，因此它必須在 cap sync 之前。
+      - name: 建置前端（build:ios）
+        run: npm run build:ios
+
+      - name: 同步 Capacitor iOS 專案
+        run: npx cap sync ios
+
+      - name: xcodebuild（iphonesimulator，不簽章）
+        working-directory: frontend/ios/App
+        run: |
+          set -euo pipefail
+          xcodebuild -project App.xcodeproj -target App \
+            -configuration Debug -sdk iphonesimulator \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
   coverage-floor:
     name: coverage floor
     runs-on: ubuntu-latest
