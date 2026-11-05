@@ -567,9 +567,8 @@ func (s *Server) loadForumPosts(r *http.Request, condition string, conditionArgs
 			logger.ErrorfContext(ctx, "[FORUM] 讀取用戶標籤失敗: %v", err)
 			return nil, err
 		}
-		// 逐筆 INFO 記錄 post_id 與作者（email 僅進日誌，不進 HTTP 回應），
-		// 讓異常流量（大量洗文）可以在日誌中以 tag_count 異常偏低等訊號察覺。
-		logger.InfofContext(ctx, "[FORUM] post_id=%d author=%s tag_count=%d", post.ID, authorEmail, len(post.AuthorTags))
+		// 逐筆 INFO 記錄已移除：每頁 25 筆的同步寫入在高流量時拖慢回應，
+		// 異常流量仍可由監控頁的 per-route 統計察覺。
 		posts = append(posts, post)
 	}
 	// rows.Err() 必須在迴圈結束後另外檢查：迭代過程中斷（例如連線被回收）

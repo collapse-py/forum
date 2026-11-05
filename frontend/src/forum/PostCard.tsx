@@ -460,7 +460,7 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
             ) : imageChange ? (
               <span className="post-edit-image__note">{t('post.imageSelectedNote')}</span>
             ) : post.imageUrl ? (
-              <img className="post-edit-image__preview" src={post.imageUrl} alt={t('post.imageAlt')} />
+              <img className="post-edit-image__preview" src={post.imageUrl} alt={t('post.imageAlt')} loading="lazy" decoding="async" />
             ) : null}
             <label className="ghost-button post-edit-image__label" htmlFor={`post-image-input-${post.id}`}>
               {t('post.imageEdit')}
@@ -554,7 +554,7 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
           style={{ cursor: 'grab' }}
         >
           {(post.imageUrls && post.imageUrls.length ? post.imageUrls : (post.imageUrl ? [post.imageUrl] : [])).map((url, idx) => (
-            <img key={idx} className="post-image" src={url} alt={t('post.imageAlt')} loading="lazy" draggable={false} />
+            <img key={idx} className="post-image" src={url} alt={t('post.imageAlt')} loading="lazy" decoding="async" draggable={false} />
           ))}
         </div>
       ) : null}
