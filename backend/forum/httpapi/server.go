@@ -33,6 +33,7 @@ import (
 	"forum/forum/ipban"
 	"forum/forum/logger"
 	"forum/forum/metrics"
+	"forum/forum/push"
 	"forum/forum/session"
 	"net/http"
 	"net/url"
@@ -101,6 +102,13 @@ type Server struct {
 	// 所有操作都是 no-op（attach 只回「這條連線沒有推播能力」、publish 回 0）。
 	// 推播是附加效果，不該讓留言／追蹤的寫入路徑依賴它才能運作。
 	notifyStream *notificationStreamHub
+	// pushSender 是 Android 推播（FCM HTTP v1）的送出端，見 forum/push 的檔頭。
+	//
+	// 允許為 nil：部署者未設定 PUSH_FCM_SERVICE_ACCOUNT_FILE（或檔案讀不到／
+	// 格式錯誤）時 NewServer 讓它保持 nil，推播功能整個停用而不影響其他功能。
+	// 它是「這個 Server 有沒有推播能力」的唯一事實來源，所有送出與註冊路徑都對
+	// nil 安全（見 forum_push_handlers.go 的 sendForumPushToDevices）。
+	pushSender *push.Sender
 }
 
 // NewServer 以依賴注入的方式組裝 Server。cfg、db、sessions、redisClient 都由
@@ -166,6 +174,22 @@ func NewServer(cfg config.Config, db *sql.DB, sessions *session.Manager, redisCl
 			Password: cfg.ESPassword,
 			APIKey:   cfg.ESAPIKey,
 		})
+	}
+	// Android 推播（FCM HTTP v1）的送出端。刻意在這裡建而不是延後到第一次送出：
+	// 「這個 Server 有沒有推播能力」必須是啟動時就確定的事實，而不是執行期的
+	// 狀態。NewFromServiceAccountFile 對空路徑回 (nil, nil)，因此未設定憑證的
+	// 部署得到的是「推播停用」而非啟動失敗；明確設定了路徑卻讀不到／格式錯誤時
+	// 回錯誤，這裡記一筆警告並保持 nil —— 那個部署仍然要能正常提供論壇服務，
+	// 只是推播不可用（見 forum_push_handlers.go 的 sendForumPushToDevices）。
+	if sender, err := push.NewFromServiceAccountFile(cfg.PushFCMServiceAccountFile); err != nil {
+		logger.Warnf("[PUSH] 推播停用：%v（其他功能不受影響）", err)
+	} else {
+		srv.pushSender = sender
+		if sender != nil {
+			logger.Infof("[PUSH] Android 推播（FCM HTTP v1）已啟用")
+		} else {
+			logger.Infof("[PUSH] 未設定 PUSH_FCM_SERVICE_ACCOUNT_FILE，Android 推播停用")
+		}
 	}
 	srv.logTrustedProxyMode()
 	return srv
@@ -646,6 +670,8 @@ func (s *Server) Handler() http.Handler {
 		  /api/forum/notifications        requireLogin → rateLimitRead(read) → handleForumNotifications（列表／標記已讀）
 		  /api/forum/notifications/unread-count requireLogin → handleForumNotificationUnreadCount（私有唯讀，每頁一次，不吃額度）
 		  /api/forum/notifications/ws     requireLogin → handleForumNotificationStream（即時推播；連線數由各 handler 自己的額度控管）
+		  /api/forum/push/register        requireLogin → rateLimit(write) → handleForumPushRegister（Android FCM token upsert）
+		  /api/forum/push/unregister      requireLogin → rateLimit(write) → handleForumPushUnregister（Android FCM token 刪除）
 		  /api/forum/public-profile       rateLimitRead(read) → handleForumPublicProfile（刻意公開；非分頁，但吃讀取額度，見該處註解）
 		  /api/forum/public-posts         rateLimitRead(read) → handleForumPublicPosts（依金鑰讀取某人貼文，公開分頁）
 		  /api/forum/search               rateLimitRead(read) → handleForumSearch（公開唯讀；ES 不可用時降級 MySQL LIKE）
@@ -785,6 +811,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/forum/notifications/ws", s.requireLogin(s.handleForumNotificationStream))
 	mux.HandleFunc("/api/forum/notifications", s.requireLogin(
 		s.rateLimitRead(s.readRateLimiter, s.handleForumNotifications)))
+	// Android 推播 token 的註冊／註銷。兩條都是寫入，掛 write 額度：註冊只在
+	// App 啟動或登入後打一次，惡意反覆註冊也不該沒有上限。仍掛 requireLogin ——
+	// 收件者一律取自 session，沒有登入就沒有「這個 token 屬於誰」可寫。
+	// 刻意保留這兩條即使 pushSender == nil：前端呼叫不會 404，註冊仍會寫入資料庫，
+	// 讓「之後補上憑證」的部署直接生效（見 forum_push_handlers.go 檔頭第四點）。
+	mux.HandleFunc("/api/forum/push/register", s.requireLogin(
+		s.rateLimit(s.writeRateLimiter, s.handleForumPushRegister)))
+	mux.HandleFunc("/api/forum/push/unregister", s.requireLogin(
+		s.rateLimit(s.writeRateLimiter, s.handleForumPushUnregister)))
 	// 公開個人頁：掛 read 額度。它仍然是**公開**的（沒有 requireLogin），限流不是
 	// 授權檢查，未登入訪客照樣能看到資料 —— 只是不再能無限打。
 	//

@@ -16,6 +16,14 @@ const config: CapacitorConfig = {
   android: {
     overrideUserAgent: androidUserAgent,
   },
+  plugins: {
+    // 推播在 App「正在前景」時不會由系統代顯示（FCM 的 notification payload 在前景
+    // 會走 onMessageReceived），@capacitor/push-notifications 只在這裡有設定 alert/
+    // banner/list 時才會自行發一則通知；沒設定的話前景收到推播會完全沒有提示。
+    PushNotifications: {
+      presentationOptions: ['badge', 'sound', 'alert', 'list'],
+    },
+  },
   ...(serverUrl ? {
     server: {
       url: serverUrl,

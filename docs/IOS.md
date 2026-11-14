@@ -88,37 +88,37 @@ iOS 不使用 Android 的 `Browser.open` + `appUrlOpen` 流程：`SFSafariViewCo
 
 ## 推播
 
-iOS 端已接好：
+iOS 端**不實作推播**。FCM 的 Android 推播已完整接好（見
+[`ANDROID_PUSH.md`](ANDROID_PUSH.md)），但 iOS 的 APNs 刻意不做，因此：
 
-- `AppDelegate.swift` 把 APNs 的 token／錯誤轉發給
-  `@capacitor/push-notifications`。
-- `App.entitlements` 有 `aps-environment`，Xcode 專案已開啟 Push capability。
-- `Info.plist` 有 `UIBackgroundModes = remote-notification`。
-- `src/native/push.ts` 以 `Capacitor.getPlatform()` 回報 `ios` / `android`。
+- `src/native/push.ts` 只對 Android 原生平台生效；在 iOS（與瀏覽器）一律 no-op，
+  不請求權限、不註冊 token。
+- 後端 `/api/forum/push/register` 只為 Android 的 FCM token 存在，沒有任何 APNs 發送
+  邏輯。
+- App Store 送審前請**不要**對外宣稱 iOS 推播可用。
 
-**但目前後端還沒有 `/api/forum/push/register`，也沒有 APNs 發送邏輯**，所以
-`push.ts` 的註冊請求會得到 404，推播不會端到端運作。要完成 iOS 推播，後端至少需要：
+若日後要完成 iOS 推播，至少需要：
 
-1. 建立 push token 資料表（token、platform、email、更新时间）。
-2. 實作 `POST /api/forum/push/register` 與對應的刪除／失效處理。
-3. 在 Apple Developer 建立 APNs Key，設定 `TEAM_ID`、`KEY_ID`、`.p8` 私鑰與
-   bundle ID。
-4. 發送時走 APNs HTTP/2（`/3/device/<token>`），處理 410 BadDeviceToken 等失效回應。
-
-在後端完成前，請不要對外宣稱 iOS 推播可用。
+1. 在 Apple Developer 建立 APNs Key，設定 `TEAM_ID`、`KEY_ID`、`.p8` 私鑰與 bundle ID。
+2. `AppDelegate.swift` 把 APNs 的 token／錯誤轉發給 `@capacitor/push-notifications`
+   （現有的原生殼已預留這個接點，但沒有後端對應的發送端）。
+3. 後端新增 APNs HTTP/2 發送（`/3/device/<token>`），處理 410 BadDeviceToken 等失效回應，
+   並把 token 的 `platform` 擴充為 `ios`。
+4. 前端讓 `push.ts` 在 iOS 也註冊（目前刻意排除）。
 
 ## App Store 注意事項
 
 這個 app 本質上是既有網站的殼，送審前要先處理以下風險：
 
 - **Guideline 4.2（Minimum Functionality）**：純遠端網頁殼可能被認為功能不足。
-  建議至少保留原生登入、推播、離線錯誤頁等原生價值，並在審查備註說明網站
+  建議至少保留原生登入、（未來的）推播、離線錯誤頁等原生價值，並在審查備註說明網站
   內容與帳號系統。若被拒，可能需要加入更多原生功能或改用其他發佈方式。
+  **注意：推播目前只有 Android 可用**，iOS 版本在送審前不要把它當成現有的原生價值。
 - **帳號刪除**：App Store 要求支援帳號建立的 app 提供 app 內刪除帳號。目前
   網站只有登出；送審前應補上刪除帳號流程（後端與前端都要）。
 - **UGC 檢舉與封鎖**：論壇已有檢舉與封鎖功能，送審時可在備註說明。
 - **隱私政策**：需要可公開存取的隱私政策 URL，說明 Google 登入取得的 email、
-  session cookie、推播 token 的用途。
+  session cookie、（Android 的）推播 token 的用途。
 - **ATS**：正式站台必須是 HTTPS；目前 `capacitor.config.ts` 會依 URL 設定
   `cleartext`，但 App Store 不應使用 HTTP。
 - **加密出口聲明**：`ITSAppUsesNonExemptEncryption = false`，因為只使用系統
@@ -140,6 +140,6 @@ python frontend/ios/generate-assets.py
 ## 已知限制
 
 - 無法在 Windows 上編譯或簽章 iOS；請在 macOS 上完成。
-- 推播後端尚未實作（見上）。
+- **iOS 不實作推播**（只有 Android FCM，見 [`ANDROID_PUSH.md`](ANDROID_PUSH.md)）。
 - 目前沒有 Universal Links、App Clips、Widget 或原生分享擴充。
 - 網站是遠端載入，沒有離線快取；斷網時只會看到 WebView 的錯誤頁。

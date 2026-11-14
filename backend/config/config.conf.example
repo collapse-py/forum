@@ -286,6 +286,25 @@ ALLOWED_ADMIN_EMAIL=
 AUTHOR_KEY_SECRET=
 
 # ------------------------------------------------------------
+#  Android 推播（FCM HTTP v1）
+# ------------------------------------------------------------
+# 把站內通知（留言／回覆／追蹤）送到 Android 手機。iOS 的 APNs 刻意不實作，
+# 因此這裡只處理 Android 的 Firebase Cloud Messaging。
+#
+# 留空＝推播功能停用（預設），其他功能完全不受影響。要啟用時，請到 Firebase
+# console 建立專案，下載 service account JSON，把檔案放到伺服器上（例如
+# config/fcm-service-account.json），再填它的**絕對或相對工作目錄**路徑：
+#   PUSH_FCM_SERVICE_ACCOUNT_FILE=config/fcm-service-account.json
+#
+# 憑證以明文載入、不寫入日誌、不回傳給任何 API；請以檔案權限保護它（不要進版控）。
+# 讀不到或格式錯誤時，後端會在啟動時記一筆警告並停用推播，不會讓服務起不來。
+#
+# Android 端另外需要把 google-services.json 放到
+# frontend/android/app/google-services.json（該檔已被 .gitignore 忽略），
+# 並重新建置 App。詳見 docs/ANDROID_PUSH.md。
+PUSH_FCM_SERVICE_ACCOUNT_FILE=
+
+# ------------------------------------------------------------
 #  保留期限（背景清理排程）
 # ------------------------------------------------------------
 # 軟刪除的貼文超過 POST_RETENTION_DAYS 後會被硬刪，連同它的留言／按讚／

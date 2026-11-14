@@ -26,6 +26,7 @@ MySQL，`utf8mb4` / InnoDB。**Schema 在啟動時自動建立**：`data.Migrate
 | `forum_user_tag_assignments` | 標籤指派 | 複合 PK `(user_email, tag_id)` |
 | `forum_follows` | 追蹤關係 | 複合 PK `(follower_email, target_email)` |
 | `forum_notifications` | 站內通知 | `recipient_email` / `actor_email` 皆為 email（無外鍵，應用層維護）；`kind` 為 `comment` / `reply` / `follow`；`read_at` 可空＝未讀；`post_id` / `comment_id` 為 0 ＝該事件沒有這個目標 |
+| `forum_push_tokens` | Android 推播 token | **主鍵是 token 本身**（FCM registration token，`VARCHAR(512)`），不納入雪花 ID；`recipient_email` 有索引，供「這個人有哪幾支裝置」的查詢；`platform` 目前只有 `android`。註冊是 upsert、註銷是 DELETE，失效 token 由送出失敗（400／404）時刪除。iOS 不實作，因此不會有 `ios` 列 |
 | `forum_daily_stats` | 日別新增量彙總 | PK `(day)`；純衍生資料。由 `data.RefreshDailyStats` 每 10 分鐘重算最近三天，啟動時 `BackfillDailyStats` 補缺漏日期；記的是「那天產生了多少」的歷史量，軟刪除與清理都不改變它 |
 | `forum_request_metrics` | 分鐘級請求統計 | PK `(bucket_minute)`；純衍生資料，可整表刪除 |
 | `forum_admin_actions` | 管理員操作稽核 | `changes` 存欄位級 diff JSON；只能由時間清理 |

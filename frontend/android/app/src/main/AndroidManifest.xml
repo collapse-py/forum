@@ -40,6 +40,32 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!--
+            FCM 推播的預設外觀。三個值缺一會讓推播「有通知但長得不像我們的 App」，
+            而症狀只是通知的顏色／小圖示怪怪的，不會有錯誤訊息：
+
+            - default_notification_channel_id：推播要送進哪一個 notification channel。
+              這個 id 必須與 MainActivity.createNotificationChannel() 建立的、
+              以及後端 push.Sender 送出的 "forum_notifications" 完全一致。
+              少了它，Android 8 以上會把通知丟進系統預設 channel（使用者無法調整，
+              且後端指定的 channel 不會生效）。
+            - default_notification_icon：狀態列的小圖示。必須是單色剪影（系統只取
+              alpha 通道），彩色圖示會被壓成一塊白色方塊。
+            - default_notification_color：套用在小圖示與通知標題上的強調色。
+
+            後端送出時也帶了 channel_id 與 icon（見 forum/push/push.go），因此這裡
+            的預設值是「後端沒有指定時」的兜底，兩邊一致時以兩邊都帶為準。
+        -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="@string/forum_notification_channel_id" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/push_notification_color" />
     </application>
 
     <!-- Permissions -->

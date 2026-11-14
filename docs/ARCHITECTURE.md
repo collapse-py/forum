@@ -661,6 +661,21 @@ HTTP 請求處理，症狀是「即時通知在 dev 永遠不啟動、但紅點�
 連線是同源的 WebSocket，而 `connect-src` 用的是 `'self'` —— CSP3 的 `'self'` 涵蓋同源的
 `ws:`／`wss:`，因此 `securityheaders.go` 不需要為了這個功能改動。
 
+### 手機推播（Android FCM）：與 WebSocket 並行的一條路
+
+WebSocket 只能送達「此刻開著頁面」的收件者。收件者沒開 App 時，通知改走 FCM HTTP v1
+送到手機（只有 Android；iOS 不實作，見 [`ANDROID_PUSH.md`](ANDROID_PUSH.md)）。
+
+- 兩條配送路徑**獨立**：`notifyForumNotificationCreated` 先判斷「有沒有連線」與「有沒有
+  推播能力（`pushSender != nil`）」，兩者皆無才跳過；任一成立就背景送出。
+- 收件者沒有開頁面時**不組** WebSocket 內容（不必為頭像多查兩次 DB）；反之推播停用時
+  仍更新開著的頁面。兩邊各自的查詢與逾時分開（推播用 `pushSendTimeout`，比 DB 查詢的
+  5 秒長，因為每支裝置都是一次實體 HTTP 往返）。
+- 推播內容在後端組（標題＝觸發者顯示名稱，本文依 kind 固定中文文案）—— 後端不知道收件者
+  的語言偏好，這是刻意接受的取捨；打開 App 後看到的站內通知才是跟著語言走的那一份。
+- 失敗分類：FCM 回 400／404 視為 token 失效並刪除該列，其餘錯誤保留 token 下次再試。
+  推播全程 best-effort，不影響留言／追蹤的寫入。
+
 ### 已知限制：行程內的廣播
 
 hub 在行程內，因此多實例（水平擴充）時同一個使用者連到不同實例的分頁不會收到彼此的推播。

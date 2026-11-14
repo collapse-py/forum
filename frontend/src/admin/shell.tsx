@@ -18,6 +18,7 @@ import { errorMessage, formatNumber } from '../core';
 import { Icon } from '../icons';
 import { LanguageSwitcher } from '../i18n/LanguageSwitcher';
 import { t } from '../i18n';
+import { unregisterNativePush } from '../native/push';
 import { SITE_MARK, SITE_NAME, SITE_SHORT_NAME } from '../site';
 import { useAdmin } from './provider';
 
@@ -99,6 +100,20 @@ export function AdminShell({ active, pageTitle, children }: AdminShellProps) {
 
   const handleLogout = async () => {
     setLoggingOut(true);
+    // 先把這支裝置的推播 token 從後端註銷（趁 session 還有效），再登出。
+    //
+    // 為什麼後臺也要做：後臺是另一份文件，不會初始化推播，但它與論壇頁同樣
+    // 在本 App 的 WebView 裡、共用同一個 localStorage —— unregisterNativePush
+    // 會從那裡取回 token（見 push.ts 的說明）。少了這一步，從後臺登出後這支
+    // 裝置仍綁在該帳號底下，會繼續收到他的通知。
+    //
+    // 註銷是附屬功能：它失敗（離線、逾時）不該讓使用者登出不了，也不該被誤報
+    // 成「登出失敗」—— 真正的登出走下面的 adminApi。
+    try {
+      await unregisterNativePush();
+    } catch {
+      // unregisterNativePush 已吞掉所有例外，這裡只是防禦。
+    }
     try {
       await adminApi('/api/logout', { method: 'POST' });
       // 登出後整頁重載，讓 rail 側的用戶數等狀態一併歸零。

@@ -25,6 +25,7 @@ import { scheduleWebFonts } from '../fonts';
 import { ForumGlyph, type ForumGlyphName } from '../icons';
 import { LanguageSwitcher } from '../i18n/LanguageSwitcher';
 import { t } from '../i18n';
+import { initNativePush, setNativePushLoggedIn, unregisterNativePush } from '../native/push';
 import { SITE_SHORT_NAME } from '../site';
 import { useUnreadNotifications } from './notificationStream';
 
@@ -53,12 +54,18 @@ export function useAuth(): AuthState {
 
   useEffect(() => {
     let active = true;
+    // Android 推播：初始化只做一次（冪等），並在登入狀態揭曉後把 token 的歸屬
+    // 同步到後端（登入後註冊、登出後註銷）。放在這裡是因為 useAuth 是各論壇頁
+    // 判斷登入狀態的唯一來源；推播是附加功能，任何一步失敗都不影響這裡的狀態。
+    void initNativePush();
     void (async () => {
       try {
         const response = await fetch('/api/check');
         const data = await readJSONObject(response);
         if (!active) return;
-        setState({ phase: 'ready', loggedIn: !!data.ok });
+        const loggedIn = !!data.ok;
+        setState({ phase: 'ready', loggedIn });
+        setNativePushLoggedIn(loggedIn);
       } catch {
         if (active) setState({ phase: 'error', loggedIn: false });
       }
@@ -240,6 +247,23 @@ export function ForumNav({ auth, labels = NO_LABELS, loginReturn, install, showA
    */
   const unread = useUnreadNotifications(showAccount && auth.phase === 'ready' && auth.loggedIn);
 
+  /*
+   * 登出：先把這支裝置的推播 token 從後端註銷（需要 session 還有效），再登出。
+   * 順序不可顛倒 —— /api/logout 之後 cookie 已失效，註銷端點會變成未登入。
+   *
+   * 註銷用 try/finally 包在登出外側：它是附加功能，失敗或逾時都不該讓使用者
+   * 登出不了（登出是「必須成功」的操作）。logout() 內部同樣保證會重載頁面。
+   */
+  const handleLogout = useCallback(() => {
+    void (async () => {
+      try {
+        await unregisterNativePush();
+      } finally {
+        await logout();
+      }
+    })();
+  }, []);
+
   return (
     <header className="forum-nav">
       <a className="brand" href="/forum">
@@ -289,7 +313,7 @@ export function ForumNav({ auth, labels = NO_LABELS, loginReturn, install, showA
           // .logout-button 在 style.css 裡預設 display:none，顯示與否由
           // .logout-button--visible 決定 —— 不用 inline style，維持 CSP 的
           // style-src 不含 'unsafe-inline'。
-          <button className="logout-button logout-button--visible" type="button" onClick={() => void logout()}>
+          <button className="logout-button logout-button--visible" type="button" onClick={handleLogout}>
             {t('auth.logout')}
           </button>
         ) : null}

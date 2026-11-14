@@ -4,4 +4,15 @@
     <string name="title_activity_main">Forum</string>
     <string name="package_name">com.forum.app</string>
     <string name="custom_url_scheme">com.forum.app</string>
+
+    <!--
+        Android 推播（FCM）的 notification channel。
+        channel_id 必須與 AndroidManifest 的 default_notification_channel_id、
+        MainActivity 建立 channel 時用的、以及後端 forum/push/push.go 送出的
+        三者一致；不一致的後果是推播掉進系統預設 channel 或直接不顯示。
+        iOS 不實作推播，因此這裡沒有對應設定。
+    -->
+    <string name="forum_notification_channel_id">forum_notifications</string>
+    <string name="forum_notification_channel_name">論壇通知</string>
+    <string name="forum_notification_channel_description">有人在你的貼文留言、回覆你的留言，或追蹤你時的通知</string>
 </resources>

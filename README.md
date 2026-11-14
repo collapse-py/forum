@@ -249,7 +249,8 @@ docker compose --env-file deploy/settings.conf up -d       # 3. 起服務
 | [`docs/DATABASE.md`](docs/DATABASE.md) | 資料庫長什麼樣？ | 改 schema 之前 |
 | [`docs/API.md`](docs/API.md) | 端點有哪些？ | 寫用戶端或整合時 |
 | [`docs/FRONTEND.md`](docs/FRONTEND.md) | 前端怎麼工作？怎麼加頁面、加語系？ | 改前端時 |
-| [`docs/IOS.md`](docs/IOS.md) | iOS 版怎麼建置、登入與推播怎麼接？ | 建置或送審 iOS App 時 |
+| [`docs/IOS.md`](docs/IOS.md) | iOS 版怎麼建置、登入；推播為何不做（見 ANDROID_PUSH） | 建置或送審 iOS App 時 |
+| [`docs/ANDROID_PUSH.md`](docs/ANDROID_PUSH.md) | Android 推播（FCM）怎麼設定？Firebase 憑證怎麼申請？ | 建置 Android App 或啟用推播時 |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 怎麼測試？CI 跑什麼？ | 貢獻程式碼時 |
 | [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) | 現在還有哪些沒處理完的？ | 下次 deploy 前 |
 | [`tools/i18n/README.md`](tools/i18n/README.md) | 批次翻譯的流程與驗證 | 要加語系時 |

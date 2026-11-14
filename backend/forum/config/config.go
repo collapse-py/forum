@@ -24,7 +24,8 @@ SESSION_EXPIRE_HOURS 誤寫成 abc 時會安靜地變成 72 小時而不是報�
 設定是一次性載入的快照，沒有熱更新機制；修改檔案必須重啟行程才會生效。
 
 憑證（GOOGLE_CLIENT_SECRET、FILES_SERVER_TOKEN、REDIS_PASSWORD、DB_DSN 中的帳密、
-ES_USERNAME/ES_PASSWORD/ES_API_KEY）以純文字存放在設定檔，程式端不做任何加密或解密。
+ES_USERNAME/ES_PASSWORD/ES_API_KEY、PUSH_FCM_SERVICE_ACCOUNT_FILE 指向的服務帳號）
+以純文字存放在設定檔，程式端不做任何加密或解密。
 部署時必須以檔案權限保護，若要走環境變數注入，目前只有 FILES_SERVER_TOKEN 一個欄位支援。
 
 applyDefaults 內的預設值以「本機開發能跑起來」為目標，不代表正式環境的安全建議值。
@@ -272,6 +273,16 @@ type Config struct {
 	ForumName             string   // FORUM_NAME（站台顯示名稱，預設 "forum 論壇"）
 	ForumShortName        string   // FORUM_SHORT_NAME（標誌短名，留空＝沿用 ForumName）
 	ForumDescription      string   // FORUM_DESCRIPTION（manifest 說明，留空＝沿用 ForumName）
+	// PushFCMServiceAccountFile 是 Firebase service account JSON 的路徑
+	// （PUSH_FCM_SERVICE_ACCOUNT_FILE），供後端以 FCM HTTP v1 把站內通知送到
+	// Android 手機（見 forum/push 的檔頭）。留空代表「部署者沒有設定推播」，
+	// 推播功能整個停用，其餘功能不受影響；讀不到或格式錯誤時同样停用，但
+	// 啟動時會記一筆警告（見 httpapi.NewServer）。憑證以明文載入、不寫入日誌、
+	// 不回傳給任何 API。
+	//
+	// 刻意不提供預設值：推播是「設定了才啟用」的功能，而憑證是環境相依的事實，
+	// 猜一個路徑只會讓人誤以為推播已啟用。
+	PushFCMServiceAccountFile string
 }
 
 // maxLogFiles 是 LOG_MAX_FILES 的硬上限。
@@ -555,6 +566,10 @@ func Load(path string) (Config, error) {
 			cfg.ForumShortName = val
 		case "FORUM_DESCRIPTION":
 			cfg.ForumDescription = val
+		case "PUSH_FCM_SERVICE_ACCOUNT_FILE":
+			// 路徑原樣保留：檔案是否存在、能不能解析由 push.NewFromServiceAccountFile
+			// 在啟動時判斷（那裡才做 I/O 與憑證解析）。config 只負責把設定值搬進來。
+			cfg.PushFCMServiceAccountFile = val
 		}
 	}
 

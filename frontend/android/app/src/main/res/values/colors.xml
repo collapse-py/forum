@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        FCM 推播通知的強調色（套用在小圖示與通知標題）。
+        與 AndroidManifest 的 default_notification_color 對應。
+    -->
+    <color name="push_notification_color">#2563EB</color>
+</resources>

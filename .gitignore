@@ -3,6 +3,12 @@
 # 對應的 config.conf.example 是去密碼化的範本，刻意**要**進版控。
 config.conf
 data.json
+# Firebase service account JSON（後端 PUSH_FCM_SERVICE_ACCOUNT_FILE 指向它）。
+# 內含 **私鑰**，洩漏等於任何人都能以本專案名義送出 FCM 推播，因此不進版控；
+# 部署時各自從 Firebase console 下載並放到伺服器上。
+# 刻意只鎖後端設定目錄：`*service-account*.json`（不帶路徑）會同時忽略任何目錄、
+# 任何前綴的同名檔，日後想進版控的檔案可能被靜默漏掉。
+backend/config/*service-account*.json
 # 執行期日誌。`server.log*` 而不是 `server.log`：dev 與部署端會留下輪替出來的
 # `server.log.1` 這類副本（本機就有 52 MB 的一份），內容含請求與位址細節，
 # 也不該進版控。

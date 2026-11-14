@@ -280,6 +280,12 @@ export function goToLogin(): void {
 
 /** 登出。成功後整頁重載，讓所有衍生狀態（頭像、計數、按鈕）一併歸零。 */
 export async function logout(): Promise<void> {
-  await fetch('/api/logout', { method: 'POST' });
-  window.location.reload();
+  // finally 而不是 await 之後直接重載：/api/logout 的請求失敗（離線、逾時）時，
+  // 使用者仍然必須離開這個 session 的畫面 —— 停在「已登入」的樣子比多做一次
+  // 網路請求嚴重得多。cookie 是否真的清掉由下一次 /api/check 決定。
+  try {
+    await fetch('/api/logout', { method: 'POST' });
+  } finally {
+    window.location.reload();
+  }
 }

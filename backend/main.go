@@ -859,6 +859,18 @@ func checkConfig(path string) error {
 	} else {
 		fmt.Fprintf(out, "  Elasticsearch      : %s（索引 %s · 驗證 %s）\n", cfg.ESURL, cfg.ESIndex, esAuthKind)
 	}
+	// Android 推播（FCM HTTP v1）。不連線，只報「設定檔有沒有指到一份讀得到的
+	// service account JSON」—— 這個狀態會直接決定推播功能是否啟用，而啟用與否
+	// 的症狀是「手機收不到通知」而非任何錯誤，因此必須在啟動報告裡看得見。
+	// 內容一律不報（那是憑證）。
+	if strings.TrimSpace(cfg.PushFCMServiceAccountFile) == "" {
+		fmt.Fprintf(out, "  Android 推播       : %s\n", orNotSet(cfg.PushFCMServiceAccountFile, "未設定 PUSH_FCM_SERVICE_ACCOUNT_FILE → 推播停用（其他功能不受影響）"))
+	} else if _, statErr := os.Stat(cfg.PushFCMServiceAccountFile); statErr != nil {
+		fmt.Fprintf(out, "  Android 推播       : 設定了 %q 但讀不到（%v）→ 推播停用\n",
+			cfg.PushFCMServiceAccountFile, statErr)
+	} else {
+		fmt.Fprintf(out, "  Android 推播       : 已設定 %q（FCM HTTP v1）\n", cfg.PushFCMServiceAccountFile)
+	}
 	fmt.Fprintln(out)
 
 	// 5. 憑證。只報有無 —— 見函式檔頭的說明。

@@ -57,6 +57,8 @@
 | GET / POST | `/api/forum/notifications` | 我的通知 / 標記已讀（GET 吃讀取額度；POST 只是一次索引更新，不限流。POST 帶 `{id}` 標一則，`id` 為 0 或缺省標全部） |
 | GET | `/api/forum/notifications/unread-count` | 未讀通知數（導覽列鈴鐺用；需登入；**刻意不限流** —— 每個頁面載入都打一次，而它只取一個整數） |
 | GET | `/api/forum/notifications/ws` | 即時通知的 WebSocket（需登入；**刻意不限流** —— 它是升級成長連線，連線數上限在 handler 內；訊息格式見下） |
+| POST | `/api/forum/push/register` | 註冊／更新 Android 推播 token（需登入；吃寫入額度；body `{token, platform}`，收件者一律取自 session） |
+| POST | `/api/forum/push/unregister` | 註銷 Android 推播 token（需登入；吃寫入額度；body `{token}`；未登入時由 `requireLogin` 回 303 導向登入頁，不是 401） |
 | GET | `/api/forum/public-profile?key=` | 以 `public_key` 查公開資料（無需登入；**刻意不限流** —— 設計給匿名訪客，且不是分頁端點） |
 | GET | `/api/forum/public-posts?user=` | 以 `public_key` 查貼文（無需登入；吃讀取額度） |
 | GET | `/api/forum/search?q=&offset=&limit=` | 全文搜尋；ES 不可用時退回 `LIKE`（吃讀取額度） |
@@ -92,6 +94,55 @@
 - 身分每分鐘重新確認一次：session 被撤銷或被停權就關閉連線。
 - 跨站來源回 403（與其他寫入端點共用 `TRUSTED_ORIGINS`）。
 - 反向代理必須放行 `Upgrade`／`Connection` 標頭，見[部署](DEPLOYMENT.md#部署前檢查表)。
+
+### Android 推播（FCM）
+
+論壇的三種站內通知（`comment` / `reply` / `follow`）除了寫進 `forum_notifications` 與
+即時推播，也會送到使用者的 Android 手機（FCM HTTP v1）。**只有 Android**：iOS 的 APNs
+刻意不實作，`src/native/push.ts` 對 iOS 與瀏覽器一律 no-op。
+
+端點：
+
+| 方法 | 路徑 | 說明 |
+| --- | --- | --- |
+| POST | `/api/forum/push/register` | 註冊／更新裝置 token。body `{ "token": "...", "platform": "android" }`。收件者**一律取自 session**，不採用請求本文 —— 否則任何人都能把 token 綁到別人身上。同一支裝置重複註冊是 upsert（以 token 為主鍵）。驗證與上限見下。 |
+| POST | `/api/forum/push/unregister` | 註銷裝置 token。body `{ "token": "..." }`。只刪自己的 token（`WHERE token = ? AND recipient_email = ?`）。同一套 token 驗證。 |
+
+推播的 `data` 帶 `url`（固定 `/forum/notifications`）、`kind`、`notificationId`；
+`postId`、`commentId` 是**選填** —— 該事件沒有對應目標時（例如 `follow`）不會出現，
+前端要容忍缺欄位，不能直接 `parseInt`。
+
+`register` 的驗證與配額（`unregister` 共用 token 驗證）：
+
+| 項目 | 規則 | 為什麼 |
+| --- | --- | --- |
+| `token` | 20–512 bytes，字元集 `[A-Za-z0-9._:=-]`（trim 後判定）；不符回 400 `invalid token` | token 是不透明字串，真正的有效性由 FCM 決定；這裡只擋「明顯不可能有效」的輸入，避免單一使用者用大量垃圾 token 灌滿資料表 |
+| `platform` | 僅 `android`，大小寫不敏感；缺省／空字串視為 `android`；其他值回 400 `unsupported platform` | 目前只有 Android。接受未知值等於讓資料表累積永遠不會被讀到的列（例如有人手工送 `ios`） |
+| 每收件者 token 數 | 上限 **20**；upsert 後若超出，刪掉**最舊**的（`ORDER BY updated_at ASC`） | 沒有上限時，單一使用者就能讓每則通知放大成 N 次 FCM 請求，足以燒掉整個專案的配額；推播未設定的部署更慘 —— 那裡沒有「FCM 回 400 → 刪列」這條煞車，存量只增不減 |
+
+- 修剪是 **best-effort**：`COUNT` 或 `DELETE` 失敗只記一筆警告，註冊照樣回 200（上限是防濫用，
+  不是資料正確性的一部分，不該讓註冊因此失敗）。修剪刻意排在 upsert **之後**，剛註冊的那列是
+  「最近更新」的一列，不會被自己的修剪刪掉。
+- 上限與修剪的實作在 `pruneForumPushTokens`（`forum_push_handlers.go`）；`DELETE ... ORDER BY ...
+  LIMIT` 是 MySQL 單表刪除的合法寫法，不能改寫成「先 SELECT 再 `IN (...)`」—— MySQL 不允許
+  在 `DELETE` 的子查詢裡選同一張表（Error 1093）。
+- 前端只在 Android 原生平台啟用：登入後註冊 token、登出前註銷。因為每頁都是獨立文件，前端會在
+  `localStorage` 記「這個 token 最近已註冊」（24 小時）以避免每頁重送 —— 後端的 20 個上限是
+  那個機制之外的**第二道**防線，兩者都要在（見 [`ANDROID_PUSH.md`](ANDROID_PUSH.md#每頁重送與-24-小時-dedupe)）。
+- **送出的時間預算**：整批 30 秒、單一裝置 10 秒（逐台獨立）、刪除失效 token 5 秒（用
+  `context.WithoutCancel`，不受整批預算影響）。整批用盡時記「已送 X/Y 支裝置」並回傳。
+
+- 這兩條端點在**推播停用時仍然存在**（前端呼叫不會 404）：推播是否啟用取決於後端有沒有
+  設定 FCM service account（見 [CONFIGURATION](CONFIGURATION.md) 的
+  `PUSH_FCM_SERVICE_ACCOUNT_FILE`），而不是端點是否存在。
+- **未登入時的行為**：兩條都掛在 `requireLogin` 之後，因此沒有 session 時回的是
+  **303 See Other** + `Location: /forum/login?return=...`（不是 401、也不是 JSON）。
+  `fetch` 會自動跟隨成 GET 登入頁並看到 200 的 HTML —— 所以「重複登出不會卡住」
+  是靠 redirect 的副作用成立，而不是端點本身回 200。用 curl／Postman 驗收時要記得
+  關掉 redirect（`curl -i` 會看到 303；加 `-L` 才會看到登入頁）。
+- 推播是 **best-effort**：送出失敗不影響留言、回覆或追蹤。FCM 回 400／404／
+  403 `SENDER_ID_MISMATCH` 視為 token 已失效並刪除該列（刪除帶 `recipient_email` 條件，避免把別人
+  剛綁定的同一個 token 刪掉），其餘錯誤保留 token 下次再試。
 
 ### 頭像
 

@@ -536,7 +536,7 @@ func (s *Server) sendForumNotificationReady(conn *notificationStreamConn, email 
    通知 -> 推播
    ========================================================================== */
 
-// notifyForumNotificationCreated 把剛寫入的通知推給收件者開著的頁面。
+// notifyForumNotificationCreated 把剛寫入的通知推給收件者。
 //
 // 刻意非同步（自己開 goroutine）：推播是為了讓**別人**的畫面立刻更新，不該讓
 // 留言者／追蹤者的回應多等 2~3 次往返（一次 SELECT、一次 COUNT，還可能一次
@@ -544,23 +544,34 @@ func (s *Server) sendForumNotificationReady(conn *notificationStreamConn, email 
 // 不沿用請求的 context —— handler 一回應，r.Context() 就會被取消。
 //
 // id <= 0 代表 createForumNotification 跳過了（自我通知），沒有東西可推。
+//
+// 兩條配送路徑彼此獨立（見 pushForumNotification）：
+//   - hasStream：收件者此刻有開著的頁面（WebSocket 可即時更新紅點與列表）。
+//   - hasPush：這個部署設定了 FCM 憑證（可送手機推播）。
+//
+// 兩者皆無就直接回傳：絕大多數的通知都是「對方不在線上、且推播未啟用」，
+// 不值得為此查資料庫。
 func (s *Server) notifyForumNotificationCreated(recipient string, id int64) {
-	if id <= 0 || s.notifyStream == nil {
+	if id <= 0 {
 		return
 	}
-	// 沒有連線就不必組內容：絕大多數的通知都是「對方不在線上」。
-	if !s.notifyStream.connected(recipient) {
+	// 有連線才值得組 WebSocket 推播內容；pushSender 存在才可能送手機推播
+	// （收件者未必有開著 App）。兩者皆無就完全跳過。
+	hasStream := s.notifyStream != nil && s.notifyStream.connected(recipient)
+	hasPush := s.pushSender != nil
+	if !hasStream && !hasPush {
 		return
 	}
-	go s.pushForumNotification(recipient, id)
+	go s.pushForumNotification(recipient, id, hasStream, hasPush)
 }
 
-// pushForumNotification 讀出剛建立的那一則通知、算出最新的未讀數，推給這個人
-// 所有開著的頁面。
+// pushForumNotification 讀出剛建立的那一則通知，依兩條獨立的配送路徑送出：
+// WebSocket（有連線時）與 FCM（有憑證時）。
 //
-// 每一步失敗都只是「這一則沒有即時送達」（只記日誌）：它的持久化版本已經在
-// 資料庫裡，下一次頁面載入或標記已讀都會看到正確的狀態。
-func (s *Server) pushForumNotification(recipient string, id int64) {
+// 兩條路徑刻意分開：收件者沒有開著頁面時仍要送手機推播，而推播停用時仍要
+// 更新開著的頁面。任一邊的失敗都只是「這一則沒有即時送達」（只記日誌），
+// 它的持久化版本已經在資料庫裡，下一次頁面載入或標記已讀都會看到正確的狀態。
+func (s *Server) pushForumNotification(recipient string, id int64, hasStream, hasPush bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), notificationStreamQueryTimeout)
 	defer cancel()
 
@@ -568,12 +579,28 @@ func (s *Server) pushForumNotification(recipient string, id int64) {
 	if !ok {
 		return
 	}
+	if hasStream {
+		s.pushForumNotificationStream(ctx, recipient, row)
+	}
+	// 手機推播自己開 context（見 sendForumPushToDevices）：它需要比 DB 查詢
+	// 更長的預算，且不該受這個查詢 context 影響。
+	if hasPush {
+		s.sendForumPushToDevices(recipient, row)
+	}
+}
+
+// pushForumNotificationStream 把一則通知推給這個人所有開著的頁面（WebSocket）。
+//
+// 它負責 WebSocket 專屬的工作：頭像 media token、最新的未讀數，以及序列化與
+// publish。手機推播不需要這些（標題與本文由 forumPushContent 決定），因此
+// 兩者分開，讓「只有推播、沒有連線」的常見情況不必為頭像多查兩次資料庫。
+func (s *Server) pushForumNotificationStream(ctx context.Context, recipient string, row forumNotificationRow) {
 	// 頭像 token：與清單端點同一條政策（簽不出來就不顯示頭像，而不是不推播）。
 	mediaToken := ""
 	if row.Avatar != "" {
 		token, err := s.createMediaToken(ctx)
 		if err != nil {
-			logger.WarnfContext(ctx, "[FORUM] 建立即時通知頭像 token 失敗 notification_id=%d: %v", id, err)
+			logger.WarnfContext(ctx, "[FORUM] 建立即時通知頭像 token 失敗 notification_id=%d: %v", row.ID, err)
 		} else {
 			mediaToken = token
 		}
@@ -581,7 +608,7 @@ func (s *Server) pushForumNotification(recipient string, id int64) {
 	// 未讀數與推播一起送：前端不必為了一個紅點再打一次 unread-count。
 	unread, err := s.forumUnreadNotificationCount(ctx, recipient)
 	if err != nil {
-		logger.WarnfContext(ctx, "[FORUM] 讀取未讀通知數失敗（略過推播）notification_id=%d: %v", id, err)
+		logger.WarnfContext(ctx, "[FORUM] 讀取未讀通知數失敗（略過推播）notification_id=%d: %v", row.ID, err)
 		return
 	}
 	payload, err := json.Marshal(forumNotificationPush{
@@ -590,14 +617,14 @@ func (s *Server) pushForumNotification(recipient string, id int64) {
 		Item:        s.forumNotificationItemFromRow(row, mediaToken),
 	})
 	if err != nil {
-		logger.WarnfContext(ctx, "[FORUM] 序列化即時通知失敗 notification_id=%d: %v", id, err)
+		logger.WarnfContext(ctx, "[FORUM] 序列化即時通知失敗 notification_id=%d: %v", row.ID, err)
 		return
 	}
 
 	delivered, dropped := s.notifyStream.publish(recipient, payload)
 	if dropped > 0 {
 		logger.WarnfContext(ctx, "[FORUM] 即時通知丟棄了過慢的連線 notification_id=%d received=%d dropped=%d",
-			id, delivered, dropped)
+			row.ID, delivered, dropped)
 	}
 }
 

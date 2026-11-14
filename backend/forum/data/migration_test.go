@@ -87,6 +87,7 @@ var requiredTables = []string{
 	"forum_media_deletions",
 	"forum_post_bookmarks",
 	"forum_daily_stats",
+	"forum_push_tokens",
 }
 
 // dbCounter 讓每個測試的資料庫名稱都不相同。
@@ -384,6 +385,109 @@ func TestMigrateMySQLOnExistingDatabaseWithData(t *testing.T) {
 	for _, index := range []string{"idx_forum_profiles_public_key", "idx_forum_profiles_public_key_hmac"} {
 		if !indexExists(t, db, "forum_profiles", index) {
 			t.Errorf("forum_profiles 沒有補上索引 %s（升級路徑就是它第一次被建立的地方）", index)
+		}
+	}
+}
+
+// TestMigrateMySQLRebuildsLegacyForumPushTokens 驗證第 40 步的「形狀不符就重建」。
+//
+// 正式環境上曾出現一張以 id 為主鍵、收件者欄位叫 email、另有 last_seen_at、
+// platform 預設 'ios' 的 forum_push_tokens。它不是本專案任何一版遷移建的，推測是
+// 早期實作或人工建表留下的。這張表若留著，註冊端點會在 INSERT 時因為少了
+// recipient_email 而 500，而症狀是「推播註冊失敗」，看不出跟 schema 有關。
+func TestMigrateMySQLRebuildsLegacyForumPushTokens(t *testing.T) {
+	t.Parallel()
+
+	// 舊形狀且沒有資料：直接重建。
+	t.Run("舊形狀且沒有資料", func(t *testing.T) {
+		t.Parallel()
+		db, name := tempDatabase(t)
+		mustExec(t, db, legacyForumPushTokensDDL)
+		if err := MigrateMySQL(db); err != nil {
+			t.Fatalf("對舊形狀的空表執行 MigrateMySQL 回錯誤: %v（資料庫 %s）", err, name)
+		}
+		assertForumPushTokensShape(t, db, name)
+	})
+
+	// 舊形狀且有資料：寧可啟動失敗，也不要無聲 DROP。
+	t.Run("舊形狀且有資料時拒絕遷移", func(t *testing.T) {
+		t.Parallel()
+		db, _ := tempDatabase(t)
+		mustExec(t, db, legacyForumPushTokensDDL)
+		mustExec(t, db, `INSERT INTO forum_push_tokens (email, last_seen_at)
+		                VALUES ('legacy@example.com', NOW())`)
+		if err := MigrateMySQL(db); err == nil {
+			t.Fatal("舊形狀且有資料時 MigrateMySQL 應該回錯誤（避免無聲 DROP），但沒有")
+		}
+		// 拒絕遷移的意義就是不要動既有資料。
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM forum_push_tokens`).Scan(&n); err != nil {
+			t.Fatalf("查詢 forum_push_tokens 失敗: %v", err)
+		}
+		if n != 1 {
+			t.Errorf("拒絕遷移後舊資料不見了（n=%d）", n)
+		}
+	})
+
+	// 主鍵已經是 token，但 recipient_email / platform 還沒補上：只看主鍵會誤判
+	// 成「正確形狀」而什麼都不做，之後 INSERT 會拿到 1054 而永遠 500。
+	t.Run("主鍵是 token 但缺欄位時仍重建", func(t *testing.T) {
+		t.Parallel()
+		db, name := tempDatabase(t)
+		mustExec(t, db, `
+			CREATE TABLE forum_push_tokens (
+				token VARCHAR(512) NOT NULL,
+				created_at DATETIME NOT NULL,
+				updated_at DATETIME NOT NULL,
+				PRIMARY KEY (token)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+		`)
+		if err := MigrateMySQL(db); err != nil {
+			t.Fatalf("對缺欄位的舊表執行 MigrateMySQL 回錯誤: %v（資料庫 %s）", err, name)
+		}
+		assertForumPushTokensShape(t, db, name)
+	})
+}
+
+// legacyForumPushTokensDDL 是正式環境上實際出現過的舊形狀。
+const legacyForumPushTokensDDL = `
+	CREATE TABLE forum_push_tokens (
+		id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+		email VARCHAR(255) NOT NULL,
+		last_seen_at DATETIME NOT NULL,
+		platform VARCHAR(16) NOT NULL DEFAULT 'ios',
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+`
+
+// assertForumPushTokensShape 檢查 forum_push_tokens 是否為程式碼預期的形狀。
+//
+// 三件事都要看：新欄位在、主鍵是 token、舊欄位已消失。只檢查第一項會漏掉
+// 「補了新欄位但沒換主鍵」（那張表的 email / last_seen_at 是 NOT NULL 且無
+// 預設值，新 INSERT 會卡在它們身上）。
+func assertForumPushTokensShape(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	for _, column := range []string{"token", "recipient_email", "platform", "created_at", "updated_at"} {
+		if !columnExists(t, db, "forum_push_tokens", column) {
+			t.Errorf("forum_push_tokens 缺欄位 %s（資料庫 %s）", column, name)
+		}
+	}
+
+	var primaryIsToken int
+	if err := db.QueryRow(`
+		SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'forum_push_tokens'
+		  AND COLUMN_NAME = 'token' AND CONSTRAINT_NAME = 'PRIMARY'
+	`).Scan(&primaryIsToken); err != nil {
+		t.Fatalf("查詢 forum_push_tokens 主鍵失敗: %v", err)
+	}
+	if primaryIsToken == 0 {
+		t.Errorf("forum_push_tokens 的主鍵不是 token（資料庫 %s）", name)
+	}
+
+	for _, column := range []string{"id", "email", "last_seen_at"} {
+		if columnExists(t, db, "forum_push_tokens", column) {
+			t.Errorf("重建後仍留著舊欄位 %s（資料庫 %s）", column, name)
 		}
 	}
 }
