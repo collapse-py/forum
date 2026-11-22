@@ -723,7 +723,13 @@ jobs:
               /app/logs
           - service: files_server
             context: ./files_server
-            dockerfile: Dockerfile
+            # 【為什麼是 files_server/Dockerfile，而不是 Dockerfile】
+            # buildx 的 --file 是相對**建置情境的父層（也就是呼叫時的 cwd）**解析，
+            # 不是相對 context 本身。寫 `Dockerfile` 配上 context `./files_server`
+            # 會去找 ./Dockerfile，而 build 在讀 Dockerfile 那一步才失敗：
+            #   failed to read dockerfile: open Dockerfile: no such file or directory
+            # 那個訊息完全不會指向「file 的路徑基準搞錯了」。
+            dockerfile: files_server/Dockerfile
             verify_paths: |
               /app/files_server
               /app/storage
