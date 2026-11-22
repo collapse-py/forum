@@ -146,13 +146,18 @@ func (s *Server) handleAdminForumPosts(w http.ResponseWriter, r *http.Request) {
 
 身分不符回 **401 而非 403**，因為前端依賴這個狀態碼。
 
-### 白名單移走不會撤銷既有 session
+### 白名單移走之後既有 session 會失效
 
-`is_admin` 是**登入當下寫死**的，後續變更（例如把 email 移出 `ALLOWED_ADMIN_EMAIL`）
-不會回寫到既有 session。要真正撤銷必須：
+`is_admin` 仍是**登入當下寫死**（session 裡的快照），但 2026-10-27 起後台路徑在
+每次請求都以 `adminPrivilegeCurrent` **即時回查** `ALLOWED_ADMIN_EMAIL`（見
+`server.go`）；一旦發現快照還說是管理員、現在卻已經不在白名單，就呼叫
+`revokeStaleAdminSession` 撤銷它，不再讓它靠快照繼續用滿 72 小時 TTL。
+回查掛在 `auth_handlers.go`、`forum_admin_handlers.go`、`forum_notification_stream.go`
+等會用到管理員身分的地方。
 
-- `POST /api/admin/sessions/revoke`（刪掉該 email 的所有 session），或
-- 等 72 小時滑動 TTL 自然到期。
+需要立刻撤銷**所有** session（不只是目前這一支）時仍有
+`POST /api/admin/sessions/revoke`；其餘未帶管理員快照的 session 則照 72 小時滑動
+TTL 自然到期。SECURITY.md 的「移除白名單不再需要等 session 過期」一節有完整的威脅模型。
 
 ---
 
@@ -250,29 +255,38 @@ func (s *Server) handleAdminForumPosts(w http.ResponseWriter, r *http.Request) {
 | 層 | 位置 | 說明 |
 | --- | --- | --- |
 | `SameSite=Lax` cookie | `session.go` | 擋跨站 POST。**這是主要的防線** |
-| Origin / Referer 白名單 | `csrf.go` | 第二層，30 個呼叫點 |
+| Origin / Referer 白名單 | `csrf.go` | 第二層，42 個呼叫點 |
 | CSP | `securityheaders.go` | 第三層，偏向 XSS |
 
 **沒有** synchronizer token、double-submit cookie 或 per-form nonce。
 
-### 刻意放行的情況
+### 兩個標頭都缺席時：看有沒有帶憑證
 
 ```go
 if origin == "" {
     referer := strings.TrimSpace(r.Header.Get("Referer"))
     if referer == "" {
-        // 兩者都沒有就放行…
-        // 殘餘風險：刻意移除兩個標頭的隱私設定或代理會讓跨站請求也通過，
-        // 這時本防護失效，必須仰賴 SameSite cookie 與後端的身分檢查。
+        // 2026-10-27 補：帶 session cookie 的請求一律拒絕 —— 瀏覽器在同源寫入
+        // 請求上必然送 Origin，「帶 cookie 卻兩個表頭都沒有」正是 CSRF 的形狀。
+        // 不帶 cookie 的請求仍放行（curl、探測、tools/seed、後端對後端）。
+        if cookie, err := r.Cookie(s.sessionCookieName()); err == nil && strings.TrimSpace(cookie.Value) != "" {
+            return false
+        }
         return true
     }
 ```
 
-比對是精確的 `strings.EqualFold`，**不做預設埠或尾斜線正規化** —— `:443` 與不帶埠
-是不同的 origin。
+這一道補掉了原本「兩者都沒有就放行」的殘餘風險（SECURITY.md 寫過的那個）：
+`SameSite=Lax` 只擋「跨站的 POST 帶 cookie」在瀏覽器層的行為，而被代理改寫的
+請求可以繞過它。以「有 cookie 就必須有來源」當判據之後，那條路徑不再依賴
+表頭是否被送出。
 
-因此**「403 invalid origin」不是一個可靠的閘門**：任何非瀏覽器客戶端都會跳過它。
-真正回答「這個請求有沒有身分」的是後端的身分檢查，不是這道來源檢查。
+比對是精確的 `strings.EqualFold`，**不做預設埠或尾斜線正規化** —— `:443` 與不帶埠
+是不同的 origin。Referer 解析失敗也一律拒絕（fail closed）。
+
+因此**「403 invalid origin」對不帶憑證的請求仍不是可靠的閘門**：curl、腳本、某些
+SDK 都不送這兩個標頭，會直接通過這一道。真正回答「這個請求有沒有身分」的是
+後端的身分檢查，不是這道來源檢查。完整說明見 SECURITY.md 的 CSRF 一節。
 
 ---
 
@@ -504,6 +518,46 @@ APP1 區塊怎麼走、GIF 的區塊邊界在哪，與路由和授權無關。�
   時長相同：數字欄位最常見的填法是把「7」當成「7 分鐘」。
 
 ---
+
+## 貼文分類
+
+`forum_categories`（一類一列）與 `forum_posts.category_id`（每篇一個參照）。
+
+分類刻意是**單一維度**：一張貼文只有一個所屬分類，而不是一張多對多關聯表。理由不是
+實作成本，而是這個維度要回答的問題 ——「這一區裡有哪些貼文」—— 需要單一答案；多對多
+會讓一篇貼文同時出現在兩區，而那個問題就沒有答案了。需要多維度標記的是標籤。
+
+`0` 代表「未分類」，而不是 NULL（與 `forum_post_comments.parent_id` 同一個取捨）。
+這欄位加進來時，既有的貼文全部是 0；用 `NOT NULL DEFAULT 0` 讓「未分類」與「還沒
+分類」在資料層是同一件事，因此沒有任何一條查詢需要多處理一次 NULL。
+
+### 沒有外鍵，刪除時由應用層歸零
+
+`category_id` 不可為 NULL，因此 `ON DELETE SET NULL` 不可用。刪除分類時必須由應用層在
+同一個交易裡把指向它的貼文設為 0（未分類），並寫入稽核。這與 `forum_post_comments`
+不設外鍵的理由相同：參照的完整性由應用層維護，而「刪掉一個分類」與「那些貼文怎麼了」
+必須在同一個交易裡有答案。**目前還沒有刪除路徑**（沒有端點、沒有後台），所以這一節寫的是
+補上時必須成立的條件，不是現在已經在跑的行為。
+
+### 分類頁不是一個新端點
+
+「某一區的貼文」就是 `GET /api/forum/posts?category=<slug>`，也就是動態列表加上一個
+`WHERE category_id = ?`。兩者共用同一支 `loadForumPosts`：欄位、計數、去識別化與
+圖片 token 的處理順序因此不可能漂移 —— 那正是「首頁的卡片與分類頁的卡片長得不一樣」
+這種問題的來源。
+
+查詢用的是 `idx_forum_posts_category` `(category_id, pinned DESC, created_at DESC, id DESC)`
+（與 `idx_forum_posts_feed` 同形，最左欄換成分類）。少了它，分類頁的成本會與**整個
+論壇**的貼文數成正比，而不是與這一區的貼文數成正比。
+
+### slug 是對外的那一半
+
+分類有兩個名字：`name`（顯示用，可以是任何語言）與 `slug`（`[a-z0-9-]`，出現在網址
+`?category=<slug>`）。slug 唯一且一律小寫 —— 允許大寫會讓同一個分類有兩個可達的網址，
+而它們指向同一區；那會讓分享連結、快取與「你現在在哪一區」的判斷分岔。
+
+**名稱不翻譯**（同站內公告）：介面文字（「分類」「未分類」）走 i18n，而分類本身的名字
+由站方決定。
 
 ## 貼文的軟刪除
 

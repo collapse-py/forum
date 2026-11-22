@@ -17,7 +17,7 @@
 ```bash
 cd backend
 go run . -check                              # 本機
-docker compose run --rm backend -check      # 容器內，不啟動任何服務
+docker compose run --rm backend /app/forum -check   # 容器內，不啟動任何服務
 ```
 
 它讀設定檔、套用兜底值、跑一次 `Validate`，然後輸出一份報告。**它不連線任何外部服務** ——

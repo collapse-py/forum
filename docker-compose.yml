@@ -32,7 +32,7 @@
 #   docker compose ps
 #   docker compose logs -f backend
 #
-# 第 2 步的 -check 會輸出這份專案最高價值的那份報告（見 ROADMAP.md Phase 4.3），
+# 第 2 步的 -check 會輸出這份專案最高價值的那份報告（見 README.md 的「快速開始」），
 # 並在設定有問題時以 exit 1 結束。它的輸出回答的是「這個行程會以什麼組態啟動」，
 # 而那些設定問題的共同特徵是：啟動之後完全沒有症狀。
 #
@@ -44,7 +44,7 @@
 # 【關於這個檔刻意沒有做的事】
 #   - 沒有 secrets 關鍵。憑證一律從 settings.conf 的環境變數注入，而那份檔
 #     在 .gitignore 裡。理由見 settings.conf 的檔頭。
-#   - 沒有 reverse proxy。這個專案不做 nginx（ROADMAP.md 的「刻意不做的事」）。
+#   - 沒有 reverse proxy。這個專案不做 nginx（見 docs/DEPLOYMENT.md 的部署拓撲）。
 #     backend 自己就是對外服務，TLS 由它的上游（家用路由器、Cloudflare Tunnel、
 #     或一台不屬於本專案的機器）終結。
 #   - 沒有自動備份。備份策略取決於資料的重要性與保留需求，而任何自動化的猜測
@@ -158,7 +158,7 @@ services:
     environment:
       # 這些值進的是**容器內的設定檔**，不是環境變數。理由是這個專案的設定解析
       # 讀檔案（key=value），而讓它同時支援環境變數會帶來「哪一個優先」的問題
-      # —— 那正是 ROADMAP.md Phase 0.4 剛剛統一過的一類問題。
+      # —— docs/CONFIGURATION.md 說了：設定讀檔案，FILES_SERVER_TOKEN 是唯一例外。
       #
       # 刻意的例外：FILES_SERVER_TOKEN 支援環境變數後備（見 config.go），
       # 而它在這裡就是用環境變數給的。

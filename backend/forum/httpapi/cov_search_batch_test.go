@@ -53,6 +53,7 @@ func covSearchBatchPostColumns() []string {
 		"fp.id", "fp.author_email", "author_avatar", "fp.content", "fp.created_at",
 		"fp.image_url", "fp.pinned", "fp.updated_at", "like_count", "comment_count",
 		"liked_by_me", "bookmarked_by_me",
+		"category_id", "category_slug", "category_name",
 	}
 }
 
@@ -62,6 +63,7 @@ func covSearchBatchPostRow(id int64) []driverValue {
 		id, "author@example.com", nil, "貼文內容",
 		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		"photo.png", int64(0), nil, int64(2), int64(3), int64(1), int64(0),
+		int64(0), nil, nil,
 	}
 }
 

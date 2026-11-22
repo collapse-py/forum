@@ -136,6 +136,11 @@ export const ko: Record<MessageKey, string> = {
     '언어 선택',
   'i18n.current':
     '언어: {name}',
+  'category.all': '전체',
+  'category.navLabel': '게시물 카테고리',
+  'category.label': '카테고리',
+  'category.uncategorized': '미분류',
+  'category.loadFailed': '카테고리를 불러오지 못했습니다',
   'feed.searchPlaceholder':
     '게시글 내용 검색',
   'feed.searchAriaLabel':

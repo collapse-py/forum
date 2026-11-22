@@ -22,6 +22,10 @@ framework、沒有 ORM），前端是 Vite + React 19 + TypeScript 的多頁應�
 
 - **匿名發文**：文字貼文，可附多張圖片；編輯與刪除自己的貼文（卡片上就地編輯，
   並標示「已編輯」；編輯後同步更新搜尋索引，不會出現「改了字、搜尋還是舊字」）
+- **貼文分類**：發文時選一個分類（可留「未分類」），首頁的膠囊列可以只看某一區，
+  網址是 `/forum?c=<slug>`（可分享）。分類是單一維度：一篇貼文只有一個所屬分類
+  （`forum_posts.category_id`，`0` ＝ 未分類），因為分類要回答的是「這一區裡有哪些貼文」，
+  而這個問題需要單一答案
 - **永久連結**：`/forum/post/{id}` 單篇頁刻意不需登入 —— 分享連結的人不必先跟
   收連結的人說「請先登入」
 - **草稿自動儲存**：新增貼文頁的內文 debounce 寫進 localStorage（只有文字；
@@ -126,7 +130,7 @@ framework、沒有 ORM），前端是 Vite + React 19 + TypeScript 的多頁應�
 | 需求 | 版本 | 必要？ |
 | --- | --- | --- |
 | Go | 1.26+ | 必要 |
-| Node.js | 20+ | 建置前端時必要 |
+| Node.js | **22+** | 建置前端時必要（`npm ci` 需與 lockfile 的 `@capacitor/cli` 一致，CI 與 Dockerfile 都用 22） |
 | MySQL | **8.0.29+**，建一個 `utf8mb4` 資料庫 | 必要（schema 自動建立） |
 | Redis | 5+ | 必要（session 與 media token） |
 | Elasticsearch | 7.x / 8.x | 選用，留空則用 MySQL `LIKE` 搜尋 |
@@ -153,7 +157,7 @@ cp files_server/config.conf.example  files_server/config.conf
 cd files_server && go mod download && go run .
 
 # 3. 建置前端
-cd frontend && npm install && npm run build
+cd frontend && npm ci && npm run build
 
 # 4. 啟動後端（一定要在 backend/ 目錄下執行；設定檔路徑是相對於工作目錄）
 cd backend && go build .

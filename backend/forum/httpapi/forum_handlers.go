@@ -160,6 +160,9 @@ import (
 //	             的那一種是「從未被編輯」—— 那是這個欄位在沒有編輯功能之前的
 //	             全部內容，因此「看不到這個欄位」與「看到 true」都不需要
 //	             任何額外說明。
+//	Category     所屬的分類（id / slug / name）。未分類時整個欄位省略，理由
+//	             同 Pinned 與 Edited：未分類是這個欄位在沒有分類功能之前的
+//	             全部內容，也是目前多數貼文的狀態。
 type forumPost struct {
 	ID           int64     `json:"id"`
 	Author       string    `json:"author"`
@@ -176,6 +179,27 @@ type forumPost struct {
 	CommentCount int       `json:"commentCount"`
 	ImageURL     string    `json:"imageUrl,omitempty"`
 	ImageURLs    []string  `json:"imageUrls,omitempty"`
+	// Category  所屬分類；未分類（category_id = 0）時省略。
+	//
+	// 用指標 + omitempty 而不是「恆定送出的零值物件」：未分類是多數貼文的狀態，
+	// 而那一筆回應裡沒有任何欄位需要它。送出 `category: {id: 0}` 會讓前端必須
+	// 判斷「id 為 0 代表沒有分類」這個只有後端知道的約定。
+	Category *forumPostCategory `json:"category,omitempty"`
+}
+
+// forumPostCategory 是貼文回應裡內嵌的分類。
+//
+// 只帶三個欄位（id / slug / name），不帶 description 與 sort_order：這是本張卡片
+// 要用的最小集合 —— id 給前端組連結、slug 組網址、name 顯示。把整份 forumCategory
+// 塞進每一篇貼文，等於讓「首頁有 25 篇貼文」變成 25 份重複的分類說明文字。
+//
+// 它是獨立型別而不是沿用 forumCategory：後者帶 postCount，而這個數字在卡片上
+// 沒有意義（每一列都顯示「這一區有幾篇」是 25 次同樣的強調）。共用一個型別會讓
+// 「少填一個欄位」變成 TypeError 以外的東西 —— 一個恆為 0 的 postCount。
+type forumPostCategory struct {
+	ID   int64  `json:"id"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
 }
 
 // forumComment 是留言列表與新增留言回應共用的傳輸物件。
@@ -245,11 +269,21 @@ type updateForumCommentRequest struct {
 //	           nil    = 不改變目前的附圖；
 //	           ""     = 移除附圖（舊檔在更新成功後回收，見 releaseForumImage）；
 //	           其他值 = 換成這張圖（先過 forumFileAttachable 的所有權檢查）。
-//	         JSON 的 null 與省略欄位都會解成 nil，兩者同義：不變更。
+//
+//	CategoryID 分類的三態，與 ImageURL 同構但第三個值不同：
+//	           nil = 不改變所屬分類；
+//	           0   = 移到未分類；
+//	           其他值 = 移到這個分類（必須存在，否則回 400）。
+//	         「0」在這裡是一個有意義的值，因此不能像 ImageURL 那樣用空字串表達 ——
+//	         而指標正是讓「沒送」與「送到 0」成為兩個不同狀態的那個機制。
+//
+//	         JSON 的 null 與省略欄位都會解成 nil，兩者同義：不變更（與 ImageURL
+//	         同一個規則）。
 type updateForumPostRequest struct {
 	Content    string    `json:"content"`
 	ImageURL   *string   `json:"imageUrl"`
 	ImageURLs  *[]string `json:"imageUrls"`
+	CategoryID *int64    `json:"categoryId"`
 }
 
 // createForumPostRequest 是 POST /api/forum/posts 的請求主體。
@@ -257,10 +291,14 @@ type updateForumPostRequest struct {
 //	Content  去除前後空白後必須為 1 至 10000 個 rune。
 //	ImageURL 為 /api/forum/images 上傳後回傳的網址；寫入前只做 TrimSpace
 //	         並取出檔名，取不到就回 400（不接受第三方網址，見 createForumPost）。
+//	CategoryID 所屬的分類；0 或省略代表未分類。非 0 時該分類必須存在，否則回
+//	         400 —— 與附圖同一個原則：寫入當下就擋掉不可能正確的值，而不是
+//	         存進去之後讓某一頁少顯示一篇貼文。
 type createForumPostRequest struct {
-	Content   string   `json:"content"`
-	ImageURL  string   `json:"imageUrl"`
-	ImageURLs []string `json:"imageUrls"`
+	Content    string   `json:"content"`
+	ImageURL   string   `json:"imageUrl"`
+	ImageURLs  []string `json:"imageUrls"`
+	CategoryID int64    `json:"categoryId"`
 }
 
 // forumReportRequest 是檢舉端點的請求主體，post 與 comment 共用。
@@ -346,7 +384,8 @@ const forumPostProjection = `fp.id, fp.author_email, pr.avatar_url AS author_ava
 		CASE WHEN EXISTS (
 		    SELECT 1 FROM forum_post_bookmarks
 		    WHERE post_id = fp.id AND author_email = ?
-		) THEN 1 ELSE 0 END AS bookmarked_by_me`
+		) THEN 1 ELSE 0 END AS bookmarked_by_me,
+		fp.category_id, c.slug AS category_slug, c.name AS category_name`
 
 // forumPostFrom 是所有公開貼文查詢共用的 FROM 子句。
 //
@@ -363,8 +402,17 @@ const forumPostProjection = `fp.id, fp.author_email, pr.avatar_url AS author_ava
 // ON 的條件是 author_email 等值比對：forum_profiles 的主鍵就是 author_email，
 // 因此這是一對一查找，不會複製文章列。它也會走主鍵，不會讓這條查詢多一次全表
 // 掃描 —— 代價是三張表各多一次主鍵查找，與 forumAuthor 的 per-row 查詢同層級。
+//
+// 第二個 JOIN 是 forum_categories（分類），理由與上面完全相同：category_name 是
+// 卡片上「這一區」那顆膠囊要用的文字，而它不在 forum_posts 上。category_id 為 0
+// （未分類）時 LEFT JOIN 給 NULL，scan 端因此得到空字串而不是錯誤。
+//
+// 兩個 JOIN 的先後順序不影響語意（都是 ONE 對 ONE 的等值查找，不會複製列），
+// 但分類刻意放在最後：它是三者裡唯一「沒有對應列也不算錯誤」的（未分類是正常
+// 狀態），而放在最後讓「少這一個 JOIN 會壞在哪裡」保持單一。
 const forumPostFrom = `FROM forum_posts fp
-		LEFT JOIN forum_profiles pr ON pr.author_email = fp.author_email `
+		LEFT JOIN forum_profiles pr ON pr.author_email = fp.author_email
+		LEFT JOIN forum_categories c ON c.id = fp.category_id `
 
 // forumPostVisible 是所有公開貼文查詢共用的可見性條件。
 //
@@ -451,8 +499,16 @@ func scanForumPostRow(row rowScanner) (forumPost, error) {
 	// author_avatar 的 NULL 來自 LEFT JOIN 而不是欄位本身（avatar_url 是
 	// NOT NULL，見 MigrateMySQL 第 29 步）：這位作者從未建過個人資料。
 	var authorAvatar sql.NullString
+	// category_slug / category_name 的 NULL 來自 LEFT JOIN：category_id 為 0
+	// （未分類）時 forum_categories 裡沒有 id = 0 的那一列。兩者必須用
+	// 可空型別掃描 —— 直接掃進 string 會讓**每一篇未分類的貼文**都變成掃描
+	// 錯誤，而症狀是整個列表端點回 500。
+	var categorySlug, categoryName sql.NullString
+	// category_id 本身不是 NULL（欄位 NOT NULL DEFAULT 0），因此用 int64。
+	var categoryID int64
 	if err := row.Scan(&post.ID, &post.Author, &authorAvatar, &post.Content, &post.CreatedAt, &post.ImageURL,
-		&pinned, &updatedAt, &post.LikeCount, &post.CommentCount, &liked, &bookmarked); err != nil {
+		&pinned, &updatedAt, &post.LikeCount, &post.CommentCount, &liked, &bookmarked,
+		&categoryID, &categorySlug, &categoryName); err != nil {
 		return forumPost{}, err
 	}
 	post.Liked = liked == 1
@@ -462,6 +518,15 @@ func scanForumPostRow(row rowScanner) (forumPost, error) {
 	// 此刻存的是庫值（純檔名），完整網址由呼叫端與附圖共用同一把 token 現組
 	// （見 loadForumPosts）。scan 端因此不必知道 token 的存在。
 	post.AuthorAvatar = authorAvatar.String
+	// category_id 為 0 時不組 Category：那代表「未分類」，而它不是一個分類列。
+	//
+	// slug 或 name 為 NULL 但 id 不為 0 是資料異常（分類列被刪掉了、而貼文還
+	// 指著它 —— 正常路徑下刪除會在同一個交易裡歸零）。此時仍然組出 Category，
+	// 只是缺的那一個欄位留空：那篇貼文顯示的是一個沒有名字的分類，而不是整篇
+	// 從清單裡消失。後者會讓使用者以為自己的貼文被刪了。
+	if categoryID != 0 {
+		post.Category = &forumPostCategory{ID: categoryID, Slug: categorySlug.String, Name: categoryName.String}
+	}
 	return post, nil
 }
 
@@ -604,7 +669,35 @@ func (s *Server) listForumPosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	posts, err := s.loadForumPosts(r, "", nil, pageSize, offset)
+	// ?category=<slug> 把這一頁縮到某一個分類。
+	//
+	// 這裡刻意用 slug 而不是 id：網址是使用者會複製、分享、手動修改的東西，而
+	// 「?category=tech」唸得出來、「?category=7」唸不出來。id 只出現在資料庫與
+	// 寫入路徑（建立貼文時帶的 categoryId）裡。
+	//
+	// 找不到時回 404 而不是回一份空清單：這一區不存在與「這一區還沒有貼文」是
+	// 兩件事，而空清單會讓前者看起來像後者 —— 使用者會以為分類被刪了，或是自己
+	// 打錯了字但沒有任何提示。
+	var condition string
+	var conditionArgs []interface{}
+	if slug, ok := forumCategorySlugParam(w, r); !ok {
+		return
+	} else if slug != "" {
+		categoryID, err := s.forumCategoryIDBySlug(r.Context(), slug)
+		if err != nil {
+			logger.ErrorfContext(r.Context(), "[FORUM] 查詢分類失敗 slug=%s: %v", slug, err)
+			internalError(w, "unable to load forum category")
+			return
+		}
+		if categoryID == 0 {
+			writeError(w, http.StatusNotFound, "category not found")
+			return
+		}
+		condition = "fp.category_id = ?"
+		conditionArgs = []interface{}{categoryID}
+	}
+
+	posts, err := s.loadForumPosts(r, condition, conditionArgs, pageSize, offset)
 	if err != nil {
 		s.writeForumPostLoadError(w, err, "unable to load forum posts")
 		return
@@ -1767,9 +1860,42 @@ func (s *Server) handleForumPostUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nextImageJSON := forumImageFileNamesToJSON(nextNames)
-	result, err := s.db.ExecContext(r.Context(),
-		`UPDATE forum_posts SET content = ?, image_url = ?, updated_at = ? WHERE id = ? AND author_email = ? AND deleted_at IS NULL`,
-		req.Content, nextImageJSON, time.Now(), postID, author)
+	/*
+	 * 分類的更新是「有送才改」。
+	 *
+	 * 與附圖不同的一點：附圖的三態裡有「移除」（空字串），而分類的對應值是 0，
+	 * 也就是 category_id 的預設值 —— 兩者都是合法值，因此必須用指標判斷
+	 * 「使用者到底有沒有碰這個欄位」。用 `if req.CategoryID != 0` 會讓
+	 * 「把貼文移回未分類」永遠做不到（帶 0 等於沒送），而那正是這個欄位最常見
+	 * 的操作之一（分類選錯了要改）。
+	 *
+	 * 兩個分支而不是在 SQL 裡用 COALESCE：category_id 是 NOT NULL 且 0 有意義，
+	 * 而 COALESCE(?, category_id) 在「送到 0」時會存 0（看起來正確），但它把
+	 * 「沒送」與「送到 0」的判斷交給 SQL 的 NULL 語意 —— 那是這個欄位唯一
+	 * 容易寫錯的地方，而錯了之後症狀是「分類改了但貼文沒動」或反之。
+	 */
+	var result sql.Result
+	if req.CategoryID != nil {
+		if *req.CategoryID != 0 {
+			exists, err := s.forumCategoryByID(r.Context(), *req.CategoryID)
+			if err != nil {
+				logger.ErrorfContext(r.Context(), "[FORUM] 檢查分類失敗 category_id=%d: %v", *req.CategoryID, err)
+				internalError(w, "unable to load forum category")
+				return
+			}
+			if exists == nil {
+				badRequest(w, "invalid category")
+				return
+			}
+		}
+		result, err = s.db.ExecContext(r.Context(),
+			`UPDATE forum_posts SET content = ?, image_url = ?, category_id = ?, updated_at = ? WHERE id = ? AND author_email = ? AND deleted_at IS NULL`,
+			req.Content, nextImageJSON, *req.CategoryID, time.Now(), postID, author)
+	} else {
+		result, err = s.db.ExecContext(r.Context(),
+			`UPDATE forum_posts SET content = ?, image_url = ?, updated_at = ? WHERE id = ? AND author_email = ? AND deleted_at IS NULL`,
+			req.Content, nextImageJSON, time.Now(), postID, author)
+	}
 	if err != nil {
 		logger.ErrorfContext(r.Context(), "[FORUM] 編輯本人貼文失敗 post_id=%d: %v", postID, err)
 		internalError(w, "unable to update forum post")
@@ -2809,14 +2935,40 @@ func (s *Server) createForumPost(w http.ResponseWriter, r *http.Request) {
 	}
 	imageJSON := forumImageFileNamesToJSON(imageNames)
 
+	// 分類：0 = 未分類。非 0 時必須存在 —— 這個檢查放在所有其他驗證之後、
+	// INSERT 之前，因為它是唯一需要多一次查詢的：明顯不合法的值（例如負數）
+	// 可以在不查庫的情況下擋掉，而「這個 id 存在嗎」只有資料庫答得出來。
+	//
+	// 同一筆查詢的結果也用在回應上（回傳的貼文要帶著分類，否則前端插進列表的
+	// 那一筆會少一顆膠囊，而重新整理後才出現）—— 這是不另開一次查詢的理由，
+	// 不是為了省那一個往返，而是為了讓「驗證用的資料」與「回應用的資料」只有
+	// 一個來源。
+	var category *forumPostCategory
+	categoryID := req.CategoryID
+	if categoryID != 0 {
+		found, err := s.forumCategoryByID(r.Context(), categoryID)
+		if err != nil {
+			logger.ErrorfContext(r.Context(), "[FORUM] 檢查分類失敗 category_id=%d: %v", categoryID, err)
+			internalError(w, "unable to load forum category")
+			return
+		}
+		if found == nil {
+			// 400 而不是 404：這個端點的資源是「貼文」，分類是請求本文裡的一個
+			// 欄位。欄位的值不合法就是 400，而 404 會被讀成「這篇貼文不存在」。
+			badRequest(w, "invalid category")
+			return
+		}
+		category = &forumPostCategory{ID: found.ID, Slug: found.Slug, Name: found.Name}
+	}
+
 	// 單一 INSERT 具原子性，不需要交易。寫入的是檔名，不是網址。
 	createdAt := time.Now()
 	// id 由應用層在寫入前產生：搜尋索引與回應都需要它，而資料庫的 id
 	// 已經不是 AUTO_INCREMENT，回讀 LastInsertId 也沒有意義。
 	id := idgen.Next()
 	if _, err := s.db.ExecContext(r.Context(),
-		`INSERT INTO forum_posts (id, author_email, content, image_url, created_at) VALUES (?, ?, ?, ?, ?)`,
-		id, author, req.Content, imageJSON, createdAt); err != nil {
+		`INSERT INTO forum_posts (id, author_email, content, image_url, category_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, author, req.Content, imageJSON, categoryID, createdAt); err != nil {
 		internalError(w, "unable to create forum post")
 		return
 	}
@@ -2863,7 +3015,7 @@ func (s *Server) createForumPost(w http.ResponseWriter, r *http.Request) {
 				out = append(out, s.forumImageURL(n, mediaToken))
 			}
 			return out
-		}(), CreatedAt: createdAt},
+		}(), CreatedAt: createdAt, Category: category},
 	})
 }
 

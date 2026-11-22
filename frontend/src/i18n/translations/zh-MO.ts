@@ -136,6 +136,11 @@ export const zhMO: Record<MessageKey, string> = {
     '選擇語言',
   'i18n.current':
     '語言：{name}',
+  'category.all': '全部',
+  'category.navLabel': '貼文分類',
+  'category.label': '分類',
+  'category.uncategorized': '未分類',
+  'category.loadFailed': '分類載入失敗',
   'feed.searchPlaceholder':
     '搜尋帖文內容',
   'feed.searchAriaLabel':

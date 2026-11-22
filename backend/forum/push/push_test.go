@@ -26,6 +26,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
@@ -251,5 +254,64 @@ func TestNewFromServiceAccountJSON(t *testing.T) {
 
 	if _, err := NewFromServiceAccountJSON(build("")); err == nil {
 		t.Fatalf("缺少 project_id 應回錯誤")
+	}
+
+	// 檔案路徑版本要真的讀得到同一份 JSON：這是部署時唯一會走的路徑，
+	// 上面只測了 JSON 版本與「讀不到」，沒測「讀得到」（曾因此讓覆蓋率
+	// 卡在地板下，而那是 CI 唯一會自動發現的訊號）。
+	path := filepath.Join(t.TempDir(), "sa.json")
+	if err := os.WriteFile(path, build("file-project"), 0o600); err != nil {
+		t.Fatalf("寫測試檔失敗: %v", err)
+	}
+	fromFile, err := NewFromServiceAccountFile(path)
+	if err != nil {
+		t.Fatalf("可讀的 service account 檔應成功: %v", err)
+	}
+	if fromFile == nil || fromFile.projectID != "file-project" {
+		t.Fatalf("檔案版 projectID = %+v, want file-project", fromFile)
+	}
+}
+
+// TestErrorMessageString 釘住 *.Error() 的文字：它會被寫進啟動日誌與每則
+// 推播失敗的 log，而 nil receiver 是 Send 在 client 建不起來時的可能路徑。
+func TestErrorMessageString(t *testing.T) {
+	var nilErr *Error
+	if got := nilErr.Error(); got != "push: <nil>" {
+		t.Errorf("nil Error() = %q", got)
+	}
+	withStatus := &Error{StatusCode: http.StatusForbidden, FCMStatus: "SENDER_ID_MISMATCH", Message: "mismatch"}
+	if got := withStatus.Error(); !strings.Contains(got, "403") || !strings.Contains(got, "SENDER_ID_MISMATCH") || !strings.Contains(got, "mismatch") {
+		t.Errorf("Error() 缺少狀態資訊: %q", got)
+	}
+	withoutStatus := &Error{StatusCode: http.StatusInternalServerError, Message: "boom"}
+	if got := withoutStatus.Error(); strings.Contains(got, "SENDER_ID_MISMATCH") || !strings.Contains(got, "500") {
+		t.Errorf("無 FCMStatus 時不該硬塞 FCM 狀態: %q", got)
+	}
+}
+
+// TestParseErrorFallback 驗 FCM 回應不是 JSON 時的降級：反代理回 HTML 錯誤頁
+// 時，狀態碼與內文仍要進 *Error，而不是被 json.Unmarshal 的失敗蓋掉。
+// 同時釘住單行化與長度上限 —— 訊息會進 log，HTML 錯誤頁可能是很長的單行。
+func TestParseErrorFallback(t *testing.T) {
+	got := parseError(http.StatusBadGateway, []byte("<html>bad   gateway</html>"))
+	if got.StatusCode != http.StatusBadGateway {
+		t.Errorf("StatusCode = %d", got.StatusCode)
+	}
+	if got.Message != "<html>bad gateway</html>" {
+		t.Errorf("非 JSON 應保留內文並摺疊空白, got %q", got.Message)
+	}
+	if got.FCMStatus != "" {
+		t.Errorf("非 JSON 不該有 FCMStatus, got %q", got.FCMStatus)
+	}
+
+	empty := parseError(http.StatusTeapot, nil)
+	if empty.Message != http.StatusText(http.StatusTeapot) {
+		t.Errorf("空內容應退回 HTTP 狀態文字, got %q", empty.Message)
+	}
+
+	long := parseError(http.StatusBadGateway, []byte(strings.Repeat("x", maxErrorMessage+50)))
+	// 省略號是 3-byte UTF-8，len() 算的是 byte：截斷後是 512 個 x + 3 bytes。
+	if len(long.Message) != maxErrorMessage+3 || !strings.HasSuffix(long.Message, "…") {
+		t.Errorf("過長訊息應截斷到 %d bytes + 省略號, got len %d", maxErrorMessage+3, len(long.Message))
 	}
 }

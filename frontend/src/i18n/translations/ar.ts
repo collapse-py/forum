@@ -136,6 +136,11 @@ export const ar: Record<MessageKey, string> = {
     'اختيار اللغة',
   'i18n.current':
     'اللغة: {name}',
+  'category.all': 'الكل',
+  'category.navLabel': 'فئات المنشورات',
+  'category.label': 'الفئة',
+  'category.uncategorized': 'غير مصنف',
+  'category.loadFailed': 'فشل تحميل الفئات',
   'feed.searchPlaceholder':
     'البحث في محتوى المنشورات',
   'feed.searchAriaLabel':

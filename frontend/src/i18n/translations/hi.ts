@@ -136,6 +136,11 @@ export const hi: Record<MessageKey, string> = {
     'भाषा चुनें',
   'i18n.current':
     'भाषा: {name}',
+  'category.all': 'सभी',
+  'category.navLabel': 'पोस्ट श्रेणियाँ',
+  'category.label': 'श्रेणी',
+  'category.uncategorized': 'वर्गीकृत नहीं',
+  'category.loadFailed': 'श्रेणियाँ लोड नहीं हो सकीं',
   'feed.searchPlaceholder':
     'पोस्ट की सामग्री खोजें',
   'feed.searchAriaLabel':

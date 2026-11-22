@@ -721,7 +721,42 @@ export interface ForumPost {
   edited?: boolean;
   likeCount?: number;
   commentCount?: number;
+  /**
+   * 所屬的分類；未分類時省略（後端用 omitempty）。
+   *
+   * 與 pinned / edited 同一個省略理由：未分類是這個欄位在沒有分類功能之前的
+   * 全部內容，也是目前多數貼文的狀態，而那一筆回應裡沒有任何欄位需要它。
+   */
+  category?: ForumPostCategory;
   [key: string]: unknown;
+}
+
+/**
+ * 貼文所屬的分類（forumPost.category）。
+ *
+ * 只有三個欄位：卡片要用的就是「這一區叫什麼、連到哪裡」。完整的分類（描述、
+ * 貼文數、排序）在 ForumCategory，那是膠囊列用的。
+ */
+export interface ForumPostCategory {
+  id: number;
+  slug: string;
+  name: string;
+}
+
+/**
+ * 分類（GET /api/forum/categories 的單一項目）。
+ *
+ * postCount 是「這一區還活著的貼文數」（已刪除的不算）。它地出現在膠囊列上，
+ * 而其實作要嘛一起回傳、要嘛讓前端對每個分類各發一次請求 —— 後者讓一個「列出
+ * 五個分類」的請求變成六個往返，只為了同一件小事。
+ */
+export interface ForumCategory {
+  id: number;
+  slug: string;
+  name: string;
+  description?: string;
+  sortOrder?: number;
+  postCount?: number;
 }
 
 export interface ForumComment {

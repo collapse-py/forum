@@ -46,7 +46,7 @@
 
 ```bash
 cd frontend
-npm install
+npm ci               # 與 CI 一致：依 package-lock.json 建置，lock 不同步就失敗
 npm run dev          # Vite dev server（預設 5173）
 npm run typecheck    # tsc x2：主程式 + service worker
 npm run build        # typecheck + vite build → dist/
@@ -59,24 +59,11 @@ npm run preview      # 預覽 dist/
 
 - **`copyForumRuntimeAssets`**（`enforce: 'post'`）：用 esbuild 編譯 `service-worker.ts` 成 IIFE，輸出**不帶 hash** 的 `/service-worker.js` 與 `/forum-manifest.json`（service worker 必須如此），並把 HTML 裡的 manifest 連結改回未雜湊版，讓後端可以在送出時替換 `{{FORUM_NAME}}`。
 - **`vite-plugin-javascript-obfuscator`**（只在 `build`）：字串陣列旋轉 + control flow flattening。`debugProtection` / `selfDefending` 維持關閉，因為它們需要 `eval`，而 CSP 是 `script-src 'self'`。
-- **`server.proxy`**：`/api`、`/auth`、`/healthz`、`/files` 轉到 `http://localhost:8088`，讓 `npm run dev` 直接打得通後端。這個 proxy 曾經不存在，因此 `npm run dev` 一度「開箱即壞」—— 那段歷史寫在下面的已知問題裡，現在它已經設好了。
+- **`server.proxy`**：`/api`（含 WebSocket）、`/auth`、`/healthz` 轉到 `http://localhost:8088`，讓 `npm run dev` 直接打得通後端。**刻意不代理 `/files`** —— 圖片走 `FILES_SERVER_PUBLIC_URL` 直連檔案伺服器，轉進 8088 只會多繞一圈並干擾媒體 token 的驗證路徑（`vite.config.ts` 的註解有完整理由）。
 
-### `npm run dev` 開箱即壞
+`npm run dev` 現在開箱即用，不必手動補 proxy。（早期版本沒有 proxy、dev 模式「開箱即壞」，那段歷史已 obsolete；proxy 設定好之後這段就不再是需要動手做的事。）
 
-前端所有 `fetch` 都是同源相對路徑（`/api/...`），但沒有 proxy，所以 dev server 起在 5173 時請求會打到 Vite 而不是 8088 的後端。要用 dev server + HMR 開發，先補上：
-
-```ts
-// vite.config.ts
-server: {
-  proxy: {
-    '/api': 'http://localhost:8088',
-    '/auth': 'http://localhost:8088',
-    '/healthz': 'http://localhost:8088',
-  },
-},
-```
-
-不改的話就照正式模式走：`npm run build` 產出 `dist/`，再啟動後端由它提供靜態檔案。
+若不想用 dev server，也可照正式模式走：`npm run build` 產出 `dist/`，再啟動後端由它提供靜態檔案。
 
 ---
 

@@ -136,6 +136,11 @@ export const ru: Record<MessageKey, string> = {
     'Выбрать язык',
   'i18n.current':
     'Язык: {name}',
+  'category.all': 'Все',
+  'category.navLabel': 'Категории публикаций',
+  'category.label': 'Категория',
+  'category.uncategorized': 'Без категории',
+  'category.loadFailed': 'Не удалось загрузить категории',
   'feed.searchPlaceholder':
     'Поиск по содержимому публикаций',
   'feed.searchAriaLabel':

@@ -68,6 +68,7 @@ func covProfilePostCols() []string {
 	return []string{
 		"id", "author_email", "author_avatar", "content", "created_at", "image_url",
 		"pinned", "updated_at", "like_count", "comment_count", "liked_by_me", "bookmarked_by_me",
+		"category_id", "category_slug", "category_name",
 	}
 }
 
@@ -75,6 +76,7 @@ func covProfilePostRow(id int64, email, content, imageURL string) []driverValue 
 	return []driverValue{
 		id, email, nil, content, time.Now(), imageURL,
 		int64(0), nil, int64(2), int64(3), int64(0), int64(0),
+		int64(0), nil, nil,
 	}
 }
 

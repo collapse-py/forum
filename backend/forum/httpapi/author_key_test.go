@@ -189,11 +189,7 @@ func TestAuthorKeySearchResultsPublishHMAC(t *testing.T) {
 		[]string{"total"}, []driverValue{int64(1)})
 	h.rows("SELECT id FROM forum_posts WHERE deleted_at IS NULL AND content LIKE",
 		[]string{"id"}, []driverValue{int64(7)})
-	h.rows("fp.id IN (", covSearchBatchPostColumns(), []driverValue{
-		int64(7), authorKeyEmail, nil, "貼文內容",
-		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		"", int64(0), nil, int64(2), int64(3), int64(0), int64(0),
-	})
+	h.rows("fp.id IN (", covSearchBatchPostColumns(), covSearchBatchPostRow(7))
 
 	recorder := h.do(h.srv.handleForumSearch, http.MethodGet, "/api/forum/search?q=hello", "", "", false)
 	covWantStatus(t, recorder, http.StatusOK)

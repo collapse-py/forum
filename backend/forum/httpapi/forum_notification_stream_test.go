@@ -450,8 +450,27 @@ func TestForumNotificationStreamAgainstRealServer(t *testing.T) {
 	server.cfg.TrustedOrigins = []string{httpServer.URL}
 	header.Set("Origin", httpServer.URL)
 
-	dial := func(t *testing.T) *websocket.Conn {
+	// 每個子測試用一個全新的 hub：t.Cleanup 關掉舊連線後，detach 是在伺服端
+	// 的 readLoop goroutine 裡非同步發生的，若沿用同一個 hub，下一個子測試的
+	//「基準連線數」會被上一條尚未 detach 的連線影響，等待條件本身就變成 race。
+	// server 是指標，handler 在請求時才讀 s.notifyStream，因此換指標是安全的。
+	freshHub := func(t *testing.T) {
 		t.Helper()
+		server.notifyStream = newNotificationStreamHub()
+	}
+
+	// hubCount 讀取目前登記在 hub 上的連線數。
+	hubCount := func() int {
+		server.notifyStream.mu.Lock()
+		defer server.notifyStream.mu.Unlock()
+		return len(server.notifyStream.byUser[admin])
+	}
+
+	// waitRegister 代表這次 dial 之後預期 hub 要多一條連線。
+	// 只有「超過上限」那個子測試的第 9 條會淘汰最舊的、總數不變，因此傳 false。
+	dial := func(t *testing.T, waitRegister bool) *websocket.Conn {
+		t.Helper()
+		before := hubCount()
 		conn, response, err := websocket.DefaultDialer.Dial(url, header)
 		if err != nil {
 			t.Fatalf("升級失敗（某一層中介層是否吃掉了 Hijack？）: %v", err)
@@ -461,18 +480,33 @@ func TestForumNotificationStreamAgainstRealServer(t *testing.T) {
 		}
 		// 連線由子測試的 t 收拾：額度在子測試之間因此是乾淨的。
 		t.Cleanup(func() { _ = conn.Close() })
+
+		// Dial 在收到 101 時就回傳，但 attach 在 handlers 的 goroutine 裡、
+		// 在 101 寫出之後才發生。立刻 publish 會有一條真實的 race：連線還沒進
+		// hub，delivered=0（2026-11-20 實測：第一次跑 check.sh 就抓到）。
+		if waitRegister {
+			deadline := time.Now().Add(2 * time.Second)
+			for hubCount() <= before && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if hubCount() <= before {
+				t.Fatalf("升級後 2 秒內沒有登記進 hub（數量仍為 %d）", before)
+			}
+		}
 		return conn
 	}
 
 	t.Run("升級並登記進 hub", func(t *testing.T) {
-		dial(t)
+		freshHub(t)
+		dial(t, true)
 		if !server.notifyStream.connected(admin) {
 			t.Error("連線沒有被登記進 hub：handler 沒有走完升級後的登記（或登記在別的 key 上）")
 		}
 	})
 
 	t.Run("推播走得到這條連線", func(t *testing.T) {
-		conn := dial(t)
+		freshHub(t)
+		conn := dial(t, true)
 
 		payload := []byte(`{"type":"notification","unreadCount":1,"item":{"id":1,"kind":"follow"}}`)
 		delivered, dropped := server.notifyStream.publish(admin, payload)
@@ -493,9 +527,10 @@ func TestForumNotificationStreamAgainstRealServer(t *testing.T) {
 	})
 
 	t.Run("超過上限時最舊的連線被關掉並帶著原因", func(t *testing.T) {
+		freshHub(t)
 		connections := make([]*websocket.Conn, 0, notificationStreamMaxPerUser)
 		for i := 0; i < notificationStreamMaxPerUser; i++ {
-			connections = append(connections, dial(t))
+			connections = append(connections, dial(t, true))
 		}
 		oldest := connections[0]
 		if err := oldest.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -503,7 +538,8 @@ func TestForumNotificationStreamAgainstRealServer(t *testing.T) {
 		}
 
 		// 第 9 條：超過同一使用者的上限，伺服器淘汰最舊的那一條。
-		dial(t)
+		// 總數不變（新進一條、淘汰一條），所以不傳 waitRegister。
+		dial(t, false)
 
 		_, _, err := oldest.ReadMessage()
 		if err == nil {

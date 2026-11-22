@@ -295,6 +295,15 @@ func covDataCountZero(src *covDataSource) {
 		cols:   []string{"COUNT(*)"},
 		rows:   [][]covDataValue{{int64(0)}},
 	})
+
+	// 第 41 步的「這張表裡有沒有分類」。回 0 代表「一開始沒有」，因此會寫入
+	// 預設分類 —— 那正是全新資料庫的路徑。沒有這條規則時整條遷移會死在
+	// 「no rows in result set」上（和上面那條同一種失敗）。
+	src.addQuery(covDataQueryRule{
+		substr: "SELECT COUNT(*) FROM forum_categories",
+		cols:   []string{"COUNT(*)"},
+		rows:   [][]covDataValue{{int64(0)}},
+	})
 }
 
 /* ==========================================================================
@@ -763,6 +772,9 @@ func TestCovMigrateMySQLExecErrors(t *testing.T) {
 		{"posts.image_url 索引", "ADD INDEX idx_forum_posts_image_url", ""},
 		{"profiles.avatar_url 索引", "ADD INDEX idx_forum_profiles_avatar_url", ""},
 		{"建立圖片刪除佇列", "CREATE TABLE IF NOT EXISTS forum_media_deletions", ""},
+		{"建立分類表", "CREATE TABLE IF NOT EXISTS forum_categories", ""},
+		{"補 category_id", "ADD COLUMN category_id", ""},
+		{"category 索引", "ADD INDEX idx_forum_posts_category", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

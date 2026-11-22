@@ -88,6 +88,7 @@ var requiredTables = []string{
 	"forum_post_bookmarks",
 	"forum_daily_stats",
 	"forum_push_tokens",
+	"forum_categories",
 }
 
 // dbCounter 讓每個測試的資料庫名稱都不相同。

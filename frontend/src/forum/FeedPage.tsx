@@ -21,7 +21,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
-import { LoginRequiredError, errorMessage, goToLogin, requestJSON } from '../core';
+import { LoginRequiredError, errorMessage, formatNumber, goToLogin, requestJSON } from '../core';
 import { msg, tr, t, usePageTitle, type Message } from '../i18n';
 import type { ForumPost } from '../types';
 import { SearchGlyph } from '../icons';
@@ -37,6 +37,7 @@ import {
   type PostImageChange,
 } from './useFeed';
 import { useFollow } from './useFollow';
+import { useCategories } from './useCategories';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 import { useReport } from './useReport';
 import { useSearch, searchStatusText } from './useSearch';
@@ -72,7 +73,38 @@ export function FeedPage() {
   const setOk = useCallback((message: Message | string) => setStatus({ message, isError: false }), []);
   const setFail = useCallback((message: Message | string) => setStatus({ message, isError: true }), []);
 
-  const { state: feed, load: loadFeed, patch: patchFeedPost, remove: removeFeedPost, items: feedItems } = useFeed({ pageSize: PAGE_SIZE });
+  /*
+   * 目前選的分類（slug）。空字串 = 全部。
+   *
+   * 初始值來自網址（?c=tech）：分類的膠囊列是「可以被分享的位置」，而使用者
+   * 重新整理或從書籤進入時該看到同一區。用網址而不是元件狀態當唯一來源，
+   * 也讓「按上一頁回到某一區」是瀏覽器本來就對的事。
+   *
+   * 變更時同步 history（replaceState 而不是 pushState）：每一區都是同一份動態
+   * 的不同篩選，把它們塞進歷史紀錄會讓「按上一頁」變成「在分類之間來回跳」，
+   * 而那不是使用者期望的返回。
+   */
+  const [categorySlug, setCategorySlug] = useState(() => new URLSearchParams(window.location.search).get('c') ?? '');
+  const categories = useCategories();
+
+  const selectCategory = useCallback(
+    (slug: string) => {
+      setCategorySlug(slug);
+      const url = new URL(window.location.href);
+      if (slug === '') url.searchParams.delete('c');
+      else url.searchParams.set('c', slug);
+      window.history.replaceState(null, '', url);
+    },
+    [],
+  );
+
+  const { state: feed, load: loadFeed, patch: patchFeedPost, remove: removeFeedPost, items: feedItems } = useFeed({
+    pageSize: PAGE_SIZE,
+    // 分類:'全部' 時不帶 endpoint（用 useFeed 的預設全站動態），選了某一區時
+    // 才換成帶條件的端點。刻意傳 undefined 而不是空字串：空字串會被拼成
+    // "?limit=25" 這種沒有路徑的請求。
+    endpoint: categorySlug ? `/api/forum/posts?category=${encodeURIComponent(categorySlug)}` : undefined,
+  });
   const search = useSearch();
   const canInteract = auth.phase === 'ready' && auth.loggedIn;
 
@@ -326,9 +358,28 @@ export function FeedPage() {
     cancelReport();
     // 首頁鈕的語意是「回到動態的最新一頁」，因此連搜尋狀態一起清掉；
     // 否則按首頁會停在同一份搜尋結果上，看起來像沒反應。
+    //
+    // 分類同理：某一區的動態也是「動態的一個篩選」，而首頁鈕是使用者唯一
+    // 隨手可得的「回到全部」入口（膠囊列的第一顆也可以，但它在捲動之後就不
+    // 在視野裡了）。清掉分類會讓 useFeed 換端點並自動重載，因此這裡不再
+    // 呼叫 loadFeed —— 那會對**舊的**端點多打一次。
     if (searching) clearSearch();
+    else if (categorySlug !== '') selectCategory('');
     else loadFeed(true);
-  }, [cancelReport, clearSearch, loadFeed, searching]);
+  }, [cancelReport, categorySlug, clearSearch, loadFeed, searching, selectCategory]);
+
+  /*
+   * 動態區塊的可及名稱。選了分類時用分類名（「技術」比「論壇文章」更能說明
+   * 這個清單是什麼），否則用原來的字串。
+   *
+   * 找不到對應分類（網址帶著一個已不存在的 slug）時退回「論壇文章」：後端會回
+   * 404，而這一頁此時顯示的是載入失敗 —— 名稱至少要還是對的。
+   */
+  const feedSectionLabel = useMemo(() => {
+    if (categorySlug === '') return t('feed.postsLabel');
+    const current = categories.items.find((item) => item.slug === categorySlug);
+    return current ? current.name : t('feed.postsLabel');
+  }, [categories.items, categorySlug]);
 
   const renderPost = (post: ForumPost) => (
     <PostCard
@@ -404,6 +455,49 @@ export function FeedPage() {
          */}
         <AnnouncementBanner />
 
+        {/*
+         * 分類膠囊列。
+         *
+         * 只在**非搜尋**時出現：搜尋是另一種內容來源（全站全文），此時顯示
+         * 「某一區的膠囊」會讓使用者以為搜尋被限制在那一區 —— 而它沒有。
+         *
+         * 用 <button> + aria-pressed 而不是 <a>：這一列的作用是把「目前這一頁
+         * 顯示哪一批貼文」告訴使用者與讀屏，而切換是同一頁內的篩選（URL 另外
+         * 用 replaceState 同步，讓它仍然可以被分享）。做成連結的話，每一顆都需要
+         * 一次完整的頁面載入，而那些載入除了重新抓同一份分類清單之外沒有別的事。
+         *
+         * 沒有分類（或分類載入失敗）時整列不渲染：一個只有「全部」的膠囊列是
+         * 介面噪音，而它會讓使用者問「其他區呢？」。
+         */}
+        {!searching && categories.items.length > 0 ? (
+          <nav className="category-bar" aria-label={t('category.navLabel')}>
+            <button
+              className={`category-chip${categorySlug === '' ? ' active' : ''}`}
+              type="button"
+              aria-pressed={categorySlug === ''}
+              onClick={() => selectCategory('')}
+            >
+              {t('category.all')}
+            </button>
+            {categories.items.map((category) => (
+              <button
+                key={category.id}
+                className={`category-chip${categorySlug === category.slug ? ' active' : ''}`}
+                type="button"
+                aria-pressed={categorySlug === category.slug}
+                onClick={() => selectCategory(category.slug)}
+              >
+                {category.name}
+                {/*
+                 * 貼文數只在 > 0 時顯示：每個空分類都掛一個「0」會讓這一列看
+                 * 起來像一整排錯誤，而那個 0 對「要不要點進去」沒有任何資訊。
+                 */}
+                {category.postCount ? <span className="category-chip__count">{formatNumber(category.postCount)}</span> : null}
+              </button>
+            ))}
+          </nav>
+        ) : null}
+
         {searching ? (
           <p className="status" role="status" aria-live="polite">
             {searchStatusText(search.state)}
@@ -446,7 +540,7 @@ export function FeedPage() {
             </div>
           </section>
         ) : (
-          <section className="feed" aria-label={t('feed.postsLabel')}>
+          <section className="feed" aria-label={feedSectionLabel}>
             {feed.phase === 'loading' ? <div className="loading">{t('feed.loadingPosts')}</div> : null}
             {feed.phase === 'failed' ? <div className="empty">{t('feed.postsFailed')}</div> : null}
             {feed.phase === 'ready' && feedItems.length === 0 ? (

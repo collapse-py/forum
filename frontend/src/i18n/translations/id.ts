@@ -136,6 +136,11 @@ export const id: Record<MessageKey, string> = {
     'Pilih bahasa',
   'i18n.current':
     'Bahasa: {name}',
+  'category.all': 'Semua',
+  'category.navLabel': 'Kategori pos',
+  'category.label': 'Kategori',
+  'category.uncategorized': 'Tanpa kategori',
+  'category.loadFailed': 'Gagal memuat kategori',
   'feed.searchPlaceholder':
     'Cari konten artikel',
   'feed.searchAriaLabel':

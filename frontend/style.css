@@ -485,6 +485,102 @@ body {
   white-space: nowrap;
 }
 
+.category-badge {
+  overflow: hidden;
+  max-width: 9em;
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: #f1f1f1;
+  color: #444;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-badge:hover {
+  background: #e6e6e6;
+  text-decoration: underline;
+}
+
+/*
+ * 分類膠囊列（src/forum/FeedPage.tsx）。
+ *
+ * 橫向可捲動而不是換行：分類的數量由站方決定，而換行會把動態的第一段往下推 ——
+ * 在手機上那可能是 80px 的空白。捲動則讓這一列的高度固定。
+ *
+ * 隱藏捲軸是因為它只在少數平台出現，而那一條灰色細線會讓「這裡還有更多分類」
+ * 變成一個需要被發現的秘密 —— 右側被裁掉的半顆膠囊才是那個提示。
+ */
+.category-bar {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin-bottom: 12px;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.category-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.category-chip {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.category-chip:hover {
+  background: #f5f5f5;
+}
+
+/*
+ * 選取中的膠囊是反白（深色底、白字）而不是換一個顏色的框線：這一列在窄螢幕上
+ * 會被裁切，而框線的差異在裁切邊緣很難被注意到；填色的對比在任何位置都成立。
+ *
+ * 用 var(--accent)：公開頁把它設成 #111（幾乎黑），因此這一顆在任何語言、
+ * 任何頁面上都是同一個視覺重量。
+ */
+.category-chip.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.category-chip__count {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.category-chip.active .category-chip__count {
+  color: inherit;
+  opacity: 0.75;
+}
+
+/*
+ * 發文頁的分類選單（src/forum/NewPostPage.tsx）。
+ *
+ * 不另外設定寬度：選單是 100% 寬的 .input，而這一頁的表單本來就是單欄。
+ * 這個 class 存在只是為了讓「它與其他欄位同樣寬」這件事在樣式表裡有個名字。
+ */
+.category-select {
+  max-width: 100%;
+}
+
 /*
  * 個人資料頁的外框。這一組同時出現在 /forum/profile（自己的資料，可編輯）與
  * /forum/others-profile（公開資料，唯讀），因此是共用樣式；只有「編輯」與

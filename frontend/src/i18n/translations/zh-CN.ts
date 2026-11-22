@@ -113,6 +113,11 @@ export const zhCN: Record<MessageKey, string> = {
      feed
      ========================================================================== */
 
+  'category.all': '全部',
+  'category.navLabel': '帖子分类',
+  'category.label': '分类',
+  'category.uncategorized': '未分类',
+  'category.loadFailed': '分类加载失败',
   'feed.searchPlaceholder': '搜索帖子内容',
   'feed.searchAriaLabel': '搜索帖子',
   'feed.searchResultsLabel': '搜索结果',

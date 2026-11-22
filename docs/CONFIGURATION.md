@@ -177,7 +177,7 @@ GOOGLE_REDIRECT_URL=http://localhost:8088/auth/callback
 ALLOWED_ADMIN_EMAIL=you@example.com
 
 # 對外作者識別碼的 HMAC 秘密。留空＝舊形態（SHA-256(email)，可被離線枚舉還原）。
-# 生成：openssl rand -base64 32。換掉它會讓已發布的識別碼全部失效（舊連結仍靠
+# 生成：openssl rand -hex 32（與 config.conf.example 一致）。換掉它會讓已發布的識別碼全部失效（舊連結仍靠
 # forum_profiles.public_key 解析），因此這是一把「要換就一次換到底」的機密。
 AUTHOR_KEY_SECRET=
 
@@ -257,5 +257,5 @@ time=2026-10-13T09:22:12.456+08:00 level=WARN request_id="9f2c1d0b4a6e5f70" ip="
 
 ### 兩個刻意的限制
 
-- **不做檔案切割**：沒有大小上限、沒有時間輪替，`LOG_FILE` 會被無限追加，換檔請靠外部機制（logrotate 或容器 stdout 收集），換檔後需重啟行程才會重新開檔。
+- **按大小輪替，但不按時間輪替**：`LOG_FILE` 寫到 `LOG_MAX_SIZE_MB` 就換檔（目前檔改名 `.1`、`.1`→`.2` 依序推移，超過 `LOG_MAX_FILES` 的最舊檔刪除），不需外部 logrotate，也不需要重啟行程。`LOG_MAX_SIZE_MB=0` 才會關閉輪替、讓目前檔無限追加。沒有以時間（每天／每週）為依據的輪替；要按時間切分得靠容器 stdout 收集端。輪替檔數的上限是 1000（防止 rename 迴圈無界成長）。
 - **不做敏感資訊遮蔽**：email 與來源 IP 是明文。`msg` 會不會帶出 token、密碼取決於呼叫端傳了什麼；存取記錄只記路徑、不記查詢字串，就是為了降低這個風險。

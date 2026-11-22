@@ -13,7 +13,8 @@ MySQL，`utf8mb4` / InnoDB。**Schema 在啟動時自動建立**：`data.Migrate
 
 | 資料表 | 用途 | 關鍵結構 |
 | --- | --- | --- |
-| `forum_posts` | 貼文 | `image_url` 只存**檔名**，讀取時才用 `FILES_SERVER_PUBLIC_URL` 組網址；`updated_at` 可空＝從未被作者編輯過；`deleted_at` 可空＝未被刪除（軟刪除，見 [`API.md`](API.md#貼文的軟刪除soft-delete)） |
+| `forum_posts` | 貼文 | `image_url` 只存**檔名**，讀取時才用 `FILES_SERVER_PUBLIC_URL` 組網址；`updated_at` 可空＝從未被作者編輯過；`deleted_at` 可空＝未被刪除（軟刪除，見 [`API.md`](API.md#貼文的軟刪除soft-delete)）；`category_id` 為 `0`＝未分類（第 41 步，見 [`API.md`](API.md#分類)） |
+| `forum_categories` | 貼文分類 | `slug` 唯一（`[a-z0-9-]`，出現在網址 `?category=<slug>`）；`sort_order` 決定膠囊列與後台列表的順序（同值時以 `id` 收尾）；`forum_posts.category_id` 指向它，**沒有外鍵** —— 參照的完整性由應用層維護（`category_id` 不可為 NULL，`0`＝未分類），理由同 `forum_post_comments.post_id`。目前**沒有刪除分類的路徑**（沒有端點、沒有後台），因此「刪掉一個分類時那些貼文怎麼了」還沒有實作；補上的時候必須與刪除在同一個交易裡把貼文歸零 |
 | `forum_post_comments` | 留言 | 無外鍵，完整性靠應用層；`updated_at` 語意同上；`parent_id` 指回應的另一則留言（`0`＝第一層）、`depth` 是層級 1..3，見 [`API.md`](API.md#留言的層級回覆) |
 | `forum_post_likes` | 按讚 | 複合 PK `(post_id, author_email)`，天然去重 |
 | `forum_post_bookmarks` | 收藏 | 複合 PK `(post_id, author_email)`，天然去重；`created_at` 是收藏時間（目前不用於排序）；收藏數**不公開**，見 [`API.md`](API.md#收藏) |
@@ -36,7 +37,7 @@ MySQL，`utf8mb4` / InnoDB。**Schema 在啟動時自動建立**：`data.Migrate
 
 ## 主鍵是雪花 ID
 
-有 `id` 主鍵的七張表（`forum_posts`、`forum_post_comments`、`forum_reports`、`forum_user_tags`、`forum_announcements`、`forum_notifications`、`forum_admin_actions`）由**應用層**產生 id，資料庫沒有 `AUTO_INCREMENT`。寫入時必須把 id 放進 INSERT 的第一個欄位；漏掉的症狀是 MySQL 以「Field 'id' doesn't have a default value」拒絕，而不是安靜地寫入 0。
+有 `id` 主鍵的八張表（`forum_posts`、`forum_post_comments`、`forum_reports`、`forum_user_tags`、`forum_announcements`、`forum_notifications`、`forum_admin_actions`、`forum_categories`）由**應用層**產生 id，資料庫沒有 `AUTO_INCREMENT`。寫入時必須把 id 放進 INSERT 的第一個欄位；漏掉的症狀是 MySQL 以「Field 'id' doesn't have a default value」拒絕，而不是安靜地寫入 0。
 
 實作在 `forum/idgen`，位元配置刻意壓在 **53 位元**：
 

@@ -136,6 +136,11 @@ export const vi: Record<MessageKey, string> = {
     'Chọn ngôn ngữ',
   'i18n.current':
     'Ngôn ngữ: {name}',
+  'category.all': 'Tất cả',
+  'category.navLabel': 'Danh mục bài viết',
+  'category.label': 'Danh mục',
+  'category.uncategorized': 'Chưa phân loại',
+  'category.loadFailed': 'Không tải được danh mục',
   'feed.searchPlaceholder':
     'Tìm kiếm nội dung bài đăng',
   'feed.searchAriaLabel':

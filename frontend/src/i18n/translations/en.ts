@@ -86,6 +86,11 @@ export const en: Record<MessageKey, string> = {
   'i18n.ariaLabel': 'Choose a language',
   'i18n.current': 'Language: {name}',
 
+  'category.all': 'All',
+  'category.navLabel': 'Post categories',
+  'category.label': 'Category',
+  'category.uncategorized': 'Uncategorized',
+  'category.loadFailed': 'Failed to load categories',
   'feed.searchPlaceholder': 'Search post content',
   'feed.searchAriaLabel': 'Search posts',
   'feed.searchResultsLabel': 'Search results',

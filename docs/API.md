@@ -34,10 +34,11 @@
 
 | Method | Path | 說明 |
 | --- | --- | --- |
-| GET | `/api/forum/posts?offset=&limit=` | 貼文列表（吃讀取額度） |
-| POST | `/api/forum/posts` | 建立貼文 |
+| GET | `/api/forum/posts?offset=&limit=` | 貼文列表（吃讀取額度）；可加 `&category=<slug>` 只看某一區（未知 slug 回 404） |
+| GET | `/api/forum/categories` | 分類清單（含每一區的貼文數；吃讀取額度；公開） |
+| POST | `/api/forum/posts` | 建立貼文；body 可帶 `categoryId`（0 或省略＝未分類，非 0 時該分類必須存在，否則 400） |
 | GET | `/api/forum/posts/{id}` | 單篇貼文（永久連結頁；匿名可讀，找不到回 404） |
-| PUT | `/api/forum/posts/{id}` | 編輯自己的貼文：`content` 必填，`imageUrl` 選填（省略／`null`＝不動、`""`＝移除、有值＝換圖，見 [附圖的替換](#貼文附圖與頭像的替換)） |
+| PUT | `/api/forum/posts/{id}` | 編輯自己的貼文：`content` 必填，`categoryId` 見[分類](#分類)，`imageUrl` 選填（省略／`null`＝不動、`""`＝移除、有值＝換圖，見 [附圖的替換](#貼文附圖與頭像的替換)） |
 | DELETE | `/api/forum/posts/{id}` | 軟刪除自己的貼文（`deleted_at` 寫入時間，資料保留） |
 | GET | `/api/forum/posts/{id}/comments` | 留言列表（公開；含回覆，最多三層；吃讀取額度） |
 | POST | `/api/forum/posts/{id}/comments` | 建立留言；body 可帶 `parentId` 回覆某一則留言 |
@@ -64,6 +65,35 @@
 | GET | `/api/forum/search?q=&offset=&limit=` | 全文搜尋；ES 不可用時退回 `LIKE`（吃讀取額度） |
 
 > 兩個 `public-*` 端點的參數名**不一致**（`key` vs `user`），這是現況不是筆誤。
+
+### 分類
+
+貼文可以屬於零個或一個分類（`forum_posts.category_id`；`0` ＝ 未分類）。分類是
+**單一維度**：一張貼文只有一個所屬分類，因為分類要回答的問題是「這一區裡有哪些
+貼文」，而這個問題需要單一答案。需要多維度標記的是標籤 —— 本站目前沒有貼文標籤，
+`forum_user_tags` 是管理員貼在**使用者**身上的。
+
+| 方法 | 路徑 | 說明 |
+| --- | --- | --- |
+| GET | `/api/forum/categories` | 分類清單，依 `sortOrder, id` 排序。每一項帶 `postCount`（這一區「還活著的」貼文數，已軟刪除的不算）。公開、吃讀取額度 |
+| GET | `/api/forum/posts?category=<slug>` | 只列這一區的貼文。`slug` 不存在回 **404** `category not found`，而不是回一份空清單 |
+
+`categoryId` 的**值域**（建立與編輯共用）：
+
+| 值 | 意義 |
+| --- | --- |
+| 省略、`null` | **不動**（只有 PUT 有這個意義；POST 的省略等同 `0`） |
+| `0` | 未分類 |
+| 其他 | 該分類的 `id`；不存在時回 **400 `invalid category`**，而且**不會**寫入任何東西 |
+
+- `slug` 的格式是 `[a-z0-9-]`、1..64 字元，一律以**小寫**存放（大寫在建立時
+  被轉成小寫，而不是被拒絕：使用者把「Tech」貼進欄位時要的是 tech）。slug 出現在
+  網址上，因此同一個分類只有一個可達的網址。
+- 貼文回應裡的分類是 `{id, slug, name}`；**未分類時整個 `category` 欄位省略**
+  （不是 `{id: 0}`），理由同 `pinned`／`edited`：未分類是這個欄位在沒有分類
+  功能之前的全部內容，也是目前多數貼文的狀態。
+- 分類名稱**不翻譯**（同站內公告）：介面文字（「分類」「未分類」）有多語系，而
+  分類本身的名字由站方決定。
 
 ### 即時通知（WebSocket）
 

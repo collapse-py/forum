@@ -30,6 +30,7 @@ Package data 負責 MySQL 連線的建立與 schema 遷移。
 	forum_announcements           站內公告（同時只有一列 active；expires_at 可空＝永不自動過期）
 	forum_notifications           站內通知（留言／回覆／追蹤；read_at 可空＝未讀）
 	forum_push_tokens             Android 推播裝置 token（以 token 為主鍵；收件者 email 有索引）
+	forum_categories              貼文分類（slug 唯一；forum_posts.category_id 指向它，0＝未分類）
 
 關鍵設計決策
 
@@ -1421,148 +1422,283 @@ func MigrateMySQL(db *sql.DB) error {
 
 	// 40) Android 推播的裝置 token（forum_push_tokens）。
 	//
-	//     為什麼需要：站內通知過去只存在資料庫與 WebSocket 連線裡 —— 收件者
-	//     沒有開著頁面就收不到任何提示。這張表讓後端能把「一則通知」送到收件者
-	//     的 Android 手機（FCM HTTP v1，見 forum/push 的檔頭）。
+	//     包成閉包的理由：這一段有多條「沒事可做」的出口（表不存在、形狀正確、
+	//     重建完成），而外層的 MigrateMySQL 必須繼續往下走第 41 步。用閉包讓
+	//     那些出口只結束第 40 步，而不是結束整個遷移。
 	//
-	//     一列是「某支裝置的 FCM registration token 屬於哪個使用者」。
-	//     token 是主鍵：FCM 的 token 每支裝置、每個 App 安裝各一個，註冊時以它
-	//     為鍵做 upsert（同一支裝置重複註冊只是更新收件者與時間），註銷時以它
-	//     刪除，兩者都不需要 AUTO_INCREMENT 的代理鍵。token 長度實務上約 150+
-	//     字元，保留到 512 有充足餘裕；utf8mb4 下 512 字元 = 2048 bytes，仍在
-	//     InnoDB 索引鍵 3072 bytes 的上限內。
-	//
-	//     recipient_email 是收件者（與 forum_notifications 同一個 email 空間，
-	//     理由同第 19 步）。送推播時以它找出「這個人所有已註冊的裝置」，
-	//     因此需要索引。同一個使用者的多支裝置都會收到同一則通知。
-	//
-	//     platform 目前只有 "android"（iOS 不實作，見檔頭），保留欄位是為了讓
-	//     資料形狀能容納未來的其他平台，而不是現在就有分支。
-	//
-	//     created_at 是首次註冊時間、updated_at 是每次重新註冊的時間。沒有
-	//     last_seen_at 之類的欄位是刻意的：token 是否還有效由 FCM 回報決定
-	//     （送出時回 400/404 就刪掉，見 forum/push 的 Error.TokenInvalid），
-	//     而不是靠定期探測。
-	//
-	//     沒有外鍵：關聯由應用層維護，理由同 forum_follows 與 forum_notifications。
-	//     使用者被停權時 token 不刪（停權不是登出，解除後仍要能收到通知）；使用者
-	//     的帳號沒有刪除路徑，因此也沒有 ON DELETE 的需求。
-	//     探測 + 建立放在同一處：表不存在就直接建（正常路徑），表已存在
-	//     但形狀不符才進入下面的重建。
-	//
-	//     判斷「形狀是否正確」的依據是**主鍵是不是 token**，而不是「有沒有
-	//     recipient_email」：本設計以 token 為主鍵（見上面說明），舊形狀以 id
-	//     為主鍵。這個區分是必要的，因為遷移可能在「舊表已補上 recipient_email
-	//     欄位、但 id 與 email 還在」的中間狀態被中斷過一次 —— 只看 recipient_email
-	//     會誤判成已正確，而那張表的 email / last_seen_at 都是 NOT NULL 且無預設值，
-	//     註冊端點照樣會在 INSERT 時拿到 ERROR 1364。
-	//     並行：整個步驟（探測 → 必要時 DROP → CREATE）在同一個 MySQL named lock
-	//     下執行，理由與 migrateToSnowflakeIDs 相同 —— 少了鎖，兩個實例同時
-	//     啟動時會在「表已存在但形狀不符」的中間狀態互相踩到：一個把另一個剛
-	//     CREATE 好的表 DROP 掉，或同時 CREATE 而拿到 1050。遷移在 serving 之前，
-	//     失敗的後果是新實例直接啟動不了。
-	//
-	//     一定要用單一 *sql.Conn：GET_LOCK 是連線層級的，走 db.QueryRow 會讓鎖
-	//     留在池裡的某條連線上，後續語句被分派到別條連線時等於沒有鎖。
-	pushConn, err := db.Conn(context.Background())
-	if err != nil {
-		return err
-	}
-	defer pushConn.Close()
+	//     為什麼需要：在此之前，這一段的每一條出口都是 `return nil`（當時它是
+	//     最後一步）。第 41 步加在它之後時，那些 return 會讓分類的欄位永遠補不上
+	//     ——而症狀是「遷移成功、啟動成功、之後每一個貼文查詢都 500」。
+	if err := func() error {
+		// 為什麼需要：站內通知過去只存在資料庫與 WebSocket 連線裡 —— 收件者
+		//     沒有開著頁面就收不到任何提示。這張表讓後端能把「一則通知」送到收件者
+		//     的 Android 手機（FCM HTTP v1，見 forum/push 的檔頭）。
+		//
+		//     一列是「某支裝置的 FCM registration token 屬於哪個使用者」。
+		//     token 是主鍵：FCM 的 token 每支裝置、每個 App 安裝各一個，註冊時以它
+		//     為鍵做 upsert（同一支裝置重複註冊只是更新收件者與時間），註銷時以它
+		//     刪除，兩者都不需要 AUTO_INCREMENT 的代理鍵。token 長度實務上約 150+
+		//     字元，保留到 512 有充足餘裕；utf8mb4 下 512 字元 = 2048 bytes，仍在
+		//     InnoDB 索引鍵 3072 bytes 的上限內。
+		//
+		//     recipient_email 是收件者（與 forum_notifications 同一個 email 空間，
+		//     理由同第 19 步）。送推播時以它找出「這個人所有已註冊的裝置」，
+		//     因此需要索引。同一個使用者的多支裝置都會收到同一則通知。
+		//
+		//     platform 目前只有 "android"（iOS 不實作，見檔頭），保留欄位是為了讓
+		//     資料形狀能容納未來的其他平台，而不是現在就有分支。
+		//
+		//     created_at 是首次註冊時間、updated_at 是每次重新註冊的時間。沒有
+		//     last_seen_at 之類的欄位是刻意的：token 是否還有效由 FCM 回報決定
+		//     （送出時回 400/404 就刪掉，見 forum/push 的 Error.TokenInvalid），
+		//     而不是靠定期探測。
+		//
+		//     沒有外鍵：關聯由應用層維護，理由同 forum_follows 與 forum_notifications。
+		//     使用者被停權時 token 不刪（停權不是登出，解除後仍要能收到通知）；使用者
+		//     的帳號沒有刪除路徑，因此也沒有 ON DELETE 的需求。
+		//     探測 + 建立放在同一處：表不存在就直接建（正常路徑），表已存在
+		//     但形狀不符才進入下面的重建。
+		//
+		//     判斷「形狀是否正確」的依據是**主鍵是不是 token**，而不是「有沒有
+		//     recipient_email」：本設計以 token 為主鍵（見上面說明），舊形狀以 id
+		//     為主鍵。這個區分是必要的，因為遷移可能在「舊表已補上 recipient_email
+		//     欄位、但 id 與 email 還在」的中間狀態被中斷過一次 —— 只看 recipient_email
+		//     會誤判成已正確，而那張表的 email / last_seen_at 都是 NOT NULL 且無預設值，
+		//     註冊端點照樣會在 INSERT 時拿到 ERROR 1364。
+		//     並行：整個步驟（探測 → 必要時 DROP → CREATE）在同一個 MySQL named lock
+		//     下執行，理由與 migrateToSnowflakeIDs 相同 —— 少了鎖，兩個實例同時
+		//     啟動時會在「表已存在但形狀不符」的中間狀態互相踩到：一個把另一個剛
+		//     CREATE 好的表 DROP 掉，或同時 CREATE 而拿到 1050。遷移在 serving 之前，
+		//     失敗的後果是新實例直接啟動不了。
+		//
+		//     一定要用單一 *sql.Conn：GET_LOCK 是連線層級的，走 db.QueryRow 會讓鎖
+		//     留在池裡的某條連線上，後續語句被分派到別條連線時等於沒有鎖。
+		pushConn, err := db.Conn(context.Background())
+		if err != nil {
+			return err
+		}
+		defer pushConn.Close()
 
-	var pushLockAcquired sql.NullInt64
-	if err := pushConn.QueryRowContext(context.Background(),
-		`SELECT GET_LOCK(?, 300)`, pushTokensMigrationLock).Scan(&pushLockAcquired); err != nil {
-		return fmt.Errorf("取得 forum_push_tokens 遷移鎖失敗: %w", err)
-	}
-	if !pushLockAcquired.Valid || pushLockAcquired.Int64 != 1 {
-		return fmt.Errorf("等待 forum_push_tokens 遷移鎖逾時（另一個實例正在遷移？）")
-	}
-	defer pushConn.ExecContext(context.Background(),
-		`DO RELEASE_LOCK(?)`, pushTokensMigrationLock)
+		var pushLockAcquired sql.NullInt64
+		if err := pushConn.QueryRowContext(context.Background(),
+			`SELECT GET_LOCK(?, 300)`, pushTokensMigrationLock).Scan(&pushLockAcquired); err != nil {
+			return fmt.Errorf("取得 forum_push_tokens 遷移鎖失敗: %w", err)
+		}
+		if !pushLockAcquired.Valid || pushLockAcquired.Int64 != 1 {
+			return fmt.Errorf("等待 forum_push_tokens 遷移鎖逾時（另一個實例正在遷移？）")
+		}
+		defer pushConn.ExecContext(context.Background(),
+			`DO RELEASE_LOCK(?)`, pushTokensMigrationLock)
 
-	var pushTableExists int
-	if err := pushConn.QueryRowContext(context.Background(), `
+		var pushTableExists int
+		if err := pushConn.QueryRowContext(context.Background(), `
 		SELECT COUNT(*) FROM information_schema.TABLES
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'forum_push_tokens'
 	`).Scan(&pushTableExists); err != nil {
-		return err
-	}
-
-	if pushTableExists == 0 {
-		if err := createForumPushTokensTable(pushConn); err != nil {
 			return err
 		}
-		return nil
-	}
 
-	//     表已存在：形狀正確的條件是「主鍵是 token」**且**「recipient_email 與
-	//     platform 兩個欄位都在」。只看主鍵不夠：若某個部署的表主鍵確實是 token，
-	//     但少這兩個欄位（更早的版本、或人工建過），這裡會判定「正確」而什麼都
-	//     不做，註冊端點卻會在 INSERT 時拿到 1054 而永遠 500 —— 失敗點落在另一個
-	//     檔案、另一個時間點，很難回推到遷移。
-	var pushTokenIsPrimary int
-	if err := pushConn.QueryRowContext(context.Background(), `
+		if pushTableExists == 0 {
+			if err := createForumPushTokensTable(pushConn); err != nil {
+				return err
+			}
+			return nil
+		}
+
+		//     表已存在：形狀正確的條件是「主鍵是 token」**且**「recipient_email 與
+		//     platform 兩個欄位都在」。只看主鍵不夠：若某個部署的表主鍵確實是 token，
+		//     但少這兩個欄位（更早的版本、或人工建過），這裡會判定「正確」而什麼都
+		//     不做，註冊端點卻會在 INSERT 時拿到 1054 而永遠 500 —— 失敗點落在另一個
+		//     檔案、另一個時間點，很難回推到遷移。
+		var pushTokenIsPrimary int
+		if err := pushConn.QueryRowContext(context.Background(), `
 		SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'forum_push_tokens'
 		  AND COLUMN_NAME = 'token' AND CONSTRAINT_NAME = 'PRIMARY'
 	`).Scan(&pushTokenIsPrimary); err != nil {
-		return err
-	}
-	var pushMissingColumns int
-	if err := pushConn.QueryRowContext(context.Background(), `
+			return err
+		}
+		var pushMissingColumns int
+		if err := pushConn.QueryRowContext(context.Background(), `
 		SELECT COUNT(*) FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'forum_push_tokens'
 		  AND COLUMN_NAME IN ('recipient_email', 'platform')
 	`).Scan(&pushMissingColumns); err != nil {
-		return err
-	}
-	if pushTokenIsPrimary > 0 && pushMissingColumns == 2 {
-		// 正確形狀：什麼都不用做。
+			return err
+		}
+		if pushTokenIsPrimary > 0 && pushMissingColumns == 2 {
+			// 正確形狀：什麼都不用做。
+			return nil
+		}
+
+		//     CREATE TABLE IF NOT EXISTS 不會去改「已經存在但形狀不同」的表。這裡
+		//     處理的就是那種資料庫：正式環境上曾出現一張以 id 為主鍵、收件者叫
+		//     email、另有 last_seen_at、platform 預設 'ios' 的 forum_push_tokens。
+		//     它不是本專案任何一版遷移建的（那個形狀在 git 歷史裡找不到），推測是
+		//     早期實作或人工建表留下的；只靠上面的 CREATE，那張表會停在舊形狀，
+		//     而註冊端點會在 INSERT 時因為少了 recipient_email 而 500 —— 症狀是
+		//     「推播註冊失敗」，而不是任何 schema 訊息。
+		//
+		//     處理方式是「形狀不符就重建」，而不是逐欄補：舊形狀多出的 email 與
+		//     last_seen_at 都是 NOT NULL 且沒有預設值，就算補上 recipient_email，
+		//     新 INSERT 仍會卡在那兩欄（ERROR 1364）。逐欄補要先把舊欄位改成可
+		//     空或給預設值，補完還留著一堆用不到的欄位；重建一次到位。
+		//
+		//     重建是安全的，因為這裡先確認了表內沒有任何資料列：forum_push_tokens
+		//     是這次才新增的功能，舊形狀不可能承載有效資料（推播 token 的收件者
+		//     從未寫進去過）。重建後 token 為主鍵、recipient_email 有索引，正是
+		//     上面 CREATE 的形狀；使用者重新登入就會重新註冊。
+		var pushRowCount int
+		if err := pushConn.QueryRowContext(context.Background(),
+			`SELECT COUNT(*) FROM forum_push_tokens`).Scan(&pushRowCount); err != nil {
+			return err
+		}
+		if pushRowCount > 0 {
+			// 有資料代表這不是「形狀不符的空表」而是真的有人在用。寧可讓啟動
+			// 失敗，也不要在沒有搬資料的情況下把既有資料整個丟掉（DDL 隱含
+			// 提交，掉了就回不來）。
+			//
+			// 訊息直接寫出可行的下一步：現場只看到「啟動失敗」時，需要知道該做什麼。
+			return fmt.Errorf(
+				`forum_push_tokens 有 %d 列但 schema 與程式碼預期不符；`+
+					`這個表存的是推播 token（可在使用者重新登入後重新註冊），`+
+					`若確認不需要保留，請手動執行 RENAME TABLE forum_push_tokens TO forum_push_tokens_legacy 後重啟`,
+				pushRowCount)
+		}
+		if _, err := pushConn.ExecContext(context.Background(),
+			`DROP TABLE IF EXISTS forum_push_tokens`); err != nil {
+			return err
+		}
+		// DROP 之後自己建一次：上面「表不存在」那條路徑的 CREATE 沒有執行（當時
+		// 表還在），因此這裡必須重建。兩邊共用同一份 DDL，避免日後改了一邊忘了另一邊。
+		if err := createForumPushTokensTable(pushConn); err != nil {
+			return err
+		}
 		return nil
+	}(); err != nil {
+		return err
 	}
 
-	//     CREATE TABLE IF NOT EXISTS 不會去改「已經存在但形狀不同」的表。這裡
-	//     處理的就是那種資料庫：正式環境上曾出現一張以 id 為主鍵、收件者叫
-	//     email、另有 last_seen_at、platform 預設 'ios' 的 forum_push_tokens。
-	//     它不是本專案任何一版遷移建的（那個形狀在 git 歷史裡找不到），推測是
-	//     早期實作或人工建表留下的；只靠上面的 CREATE，那張表會停在舊形狀，
-	//     而註冊端點會在 INSERT 時因為少了 recipient_email 而 500 —— 症狀是
-	//     「推播註冊失敗」，而不是任何 schema 訊息。
+	// 41) 貼文分類（forum_categories + forum_posts.category_id）。
 	//
-	//     處理方式是「形狀不符就重建」，而不是逐欄補：舊形狀多出的 email 與
-	//     last_seen_at 都是 NOT NULL 且沒有預設值，就算補上 recipient_email，
-	//     新 INSERT 仍會卡在那兩欄（ERROR 1364）。逐欄補要先把舊欄位改成可
-	//     空或給預設值，補完還留著一堆用不到的欄位；重建一次到位。
+	//     為什麼需要：在此之前，貼文只有一條全站動態（加上搜尋與幾份私人清單）。
+	//     貼文量一多，「全部」就是唯一入口，而讀者想找的東西只能靠搜尋碰運氣。
+	//     分類是論壇最基本的分區手段。
 	//
-	//     重建是安全的，因為這裡先確認了表內沒有任何資料列：forum_push_tokens
-	//     是這次才新增的功能，舊形狀不可能承載有效資料（推播 token 的收件者
-	//     從未寫進去過）。重建後 token 為主鍵、recipient_email 有索引，正是
-	//     上面 CREATE 的形狀；使用者重新登入就會重新註冊。
-	var pushRowCount int
-	if err := pushConn.QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM forum_push_tokens`).Scan(&pushRowCount); err != nil {
+	//     一張貼文**最多**屬於一個分類（category_id 是單一欄位而不是關聯表）：
+	//     分類要回答的問題是「讀者現在這一區裡有哪些貼文」，那個問題需要單一
+	//     答案。多對多會讓一張貼文同時出現在兩區，而那個問題就沒有答案了 ——
+	//     需要多維度標記的是標籤，那是另一個功能（本站目前沒有貼文標籤，
+	//     forum_user_tags 是管理員貼在**使用者**身上的）。
+	//
+	//     0 是「未分類」而不是 NULL：這欄位加進來時既有的貼文全部是 0，而
+	//     NOT NULL DEFAULT 0 讓「未分類」與「還沒分類」在資料層是同一件事，
+	//     不必在每一個查詢裡多處理一次 NULL。這與 forum_post_comments.parent_id
+	//     的 0 是同一種取捨（見第 31 步）。
+	//
+	//     沒有外鍵（與 forum_post_comments.post_id 同一個理由，見第 4 步）：
+	//     分類被刪除時必須由應用層在同一個交易裡把貼文歸零，而不是靠
+	//     ON DELETE SET NULL —— 那個約束在 MySQL 需要欄位可為 NULL，而這裡刻意
+	//     不是。目前還沒有刪除分類的路徑（沒有端點、沒有後台），所以這裡寫的是
+	//     補上時必須成立的條件。
+	//
+	//     索引 (category_id, pinned, created_at DESC, id DESC) 與
+	//     idx_forum_posts_feed 同形，只是最左欄換成分類：分類頁的查詢是
+	//     「這一區、沒被刪除、依置頂與時間排序」，少了這條索引，分類頁會變成
+	//     「掃過整張貼文表再挑出這一區」，而它的成本與**整個論壇**的貼文數
+	//     成正比，不是與這一區的貼文數成正比。
+	if err := createForumCategoriesTable(db); err != nil {
 		return err
 	}
-	if pushRowCount > 0 {
-		// 有資料代表這不是「形狀不符的空表」而是真的有人在用。寧可讓啟動
-		// 失敗，也不要在沒有搬資料的情況下把既有資料整個丟掉（DDL 隱含
-		// 提交，掉了就回不來）。
-		//
-		// 訊息直接寫出可行的下一步：現場只看到「啟動失敗」時，需要知道該做什麼。
-		return fmt.Errorf(
-			`forum_push_tokens 有 %d 列但 schema 與程式碼預期不符；`+
-				`這個表存的是推播 token（可在使用者重新登入後重新註冊），`+
-				`若確認不需要保留，請手動執行 RENAME TABLE forum_push_tokens TO forum_push_tokens_legacy 後重啟`,
-			pushRowCount)
-	}
-	if _, err := pushConn.ExecContext(context.Background(),
-		`DROP TABLE IF EXISTS forum_push_tokens`); err != nil {
+	//     預設分類在「這張表裡一列都沒有」時寫入。
+	//
+	//     為什麼不是「只在這張表是這一次才建的時候寫入」：目前**沒有任何建立
+	//     分類的路徑**（沒有端點、沒有後台），因此那個判斷在既有資料庫上等於
+	//     「永遠不會有分類」—— 升級之後首頁的膠囊列根本不會出現，而站方沒有
+	//     任何介面可以補上。第一個能建立分類的入口出現之後，這個條件必須
+	//     重新考慮（見 KNOWN_ISSUES 的「分類沒有後臺」）。
+	//
+	//     為什麼不是「每次啟動都 INSERT IGNORE」：那會讓「把預設分類改名」這件
+	//     事在每次重啟後被打回原樣（slug 是唯一鍵，改名若改了 slug 就會撞到
+	//     而寫入失敗；只改名稱則會多出一列）。那是一個會在某些部署上讓啟動
+	//     失敗的形狀。
+	//
+	//     用 COUNT(*) 而不是「CREATE TABLE IF NOT EXISTS 有沒有真的建表」：
+	//     後者對既有表不做事，因此它不會告訴你「這一次到底建了沒有」，而在
+	//     一個已經有 6,000 篇貼文的資料庫上，我們要的判斷是「這裡有沒有分類」，
+	//     不是「這張表是不是剛出生」。
+	var categoryRowCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM forum_categories`).Scan(&categoryRowCount); err != nil {
 		return err
 	}
-	// DROP 之後自己建一次：上面「表不存在」那條路徑的 CREATE 沒有執行（當時
-	// 表還在），因此這裡必須重建。兩邊共用同一份 DDL，避免日後改了一邊忘了另一邊。
-	return createForumPushTokensTable(pushConn)
+	if categoryRowCount == 0 {
+		now := time.Now()
+		for _, seed := range forumCategorySeed {
+			if _, err := db.Exec(`
+				INSERT IGNORE INTO forum_categories (id, slug, name, description, sort_order, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				idgen.Next(), seed.slug, seed.name, seed.description, seed.sortOrder, now, now); err != nil {
+				return fmt.Errorf("寫入預設分類 %s: %w", seed.slug, err)
+			}
+		}
+	}
+
+	//     貼文的所屬分類。形狀與步驟 2 的 image_url 相同：既有環境靠
+	//     addColumnIfNotExists 補欄位，而不是改建表語句。
+	if err := addColumnIfNotExists(db, "forum_posts", "category_id", "BIGINT NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := addIndexIfNotExists(db, "forum_posts",
+		"idx_forum_posts_category", "category_id, pinned DESC, created_at DESC, id DESC"); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// forumCategorySeed 是全新資料庫的預設分類。
+//
+// 為什麼是「預設」而不是「唯一」：這五個分類讓一個剛上線的站立刻有「逛哪一區」
+// 這件事，而不必等站方先想清楚要開哪幾區。它們只是資料列 —— 改名、刪除、排序
+// 都是後台上的普通操作，因此這份清單的內容不該被當成產品決策的一部分。
+//
+// 為什麼只有中文：分類名稱是站方寫的文字，而本站的多語系是純介面層的（見
+// KNOWN_ISSUES 的「站內公告的內文不翻譯」）。同一個取捨在這裡同樣成立：
+// 介面會翻譯「分類」「未分類」這些圍繞著它的文字，但分類本身的名字由站方決定。
+var forumCategorySeed = []struct {
+	slug        string
+	name        string
+	description string
+	sortOrder   int
+}{
+	{"general", "綜合", "所有不屬於其他分類的討論", 0},
+	{"chat", "閒聊", "與技術無關的話題", 1},
+	{"tech", "技術", "程式、工具與技術討論", 2},
+	{"help", "問答", "遇到問題，請教大家", 3},
+	{"showcase", "分享", "作品、成果與心得", 4},
+}
+
+// createForumCategoriesTable 建立 forum_categories。
+//
+// 抽成函式與 createForumPushTokensTable 同一個理由：DDL 只該有一份，而這裡
+// 的呼叫端是「確定表不存在」之後的兩條路徑（首次建立與重建）。
+func createForumCategoriesTable(execer interface {
+	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
+}) error {
+	_, err := execer.ExecContext(context.Background(), `
+		CREATE TABLE IF NOT EXISTS forum_categories (
+			id BIGINT NOT NULL PRIMARY KEY,
+			slug VARCHAR(64) NOT NULL,
+			name VARCHAR(64) NOT NULL,
+			description VARCHAR(500) NOT NULL DEFAULT '',
+			sort_order INT NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			UNIQUE KEY uq_forum_categories_slug (slug),
+			KEY idx_forum_categories_order (sort_order, id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+	`)
+	return err
 }
 
 // createForumPushTokensTable 建立 forum_push_tokens。
@@ -1612,7 +1748,7 @@ const authorKeyBackfillBatch = 500
 // keyFor == nil 代表「尚未設定秘密」，本函式不做任何事 —— 那種部署的公開識別碼
 // 本來就是第 16 步的 SHA-256，欄位保持空字串是正確狀態。
 //
-// 冪等：只動 public_key_hmac = '' 的列。已回填的列不重算，所以換秘密不會被
+// 冪等：只動 public_key_hmac = ” 的列。已回填的列不重算，所以換秘密不會被
 // 這一步靜默覆蓋（換秘密時既有 key 會失效，那是部署者明示的代價，舊連結仍由
 // public_key 欄位解析）。每批處理後該批的列不再符合條件，因此迴圈自然終止；
 // 上限是「表大小 / 批次」次往返，只在首次啟動或手動清空後發生。

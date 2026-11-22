@@ -136,6 +136,11 @@ export const ptBR: Record<MessageKey, string> = {
     'Selecionar idioma',
   'i18n.current':
     'Idioma: {name}',
+  'category.all': 'Todos',
+  'category.navLabel': 'Categorias de publicações',
+  'category.label': 'Categoria',
+  'category.uncategorized': 'Sem categoria',
+  'category.loadFailed': 'Falha ao carregar categorias',
   'feed.searchPlaceholder':
     'Pesquisar conteúdo das publicações',
   'feed.searchAriaLabel':

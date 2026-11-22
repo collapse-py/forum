@@ -35,6 +35,7 @@ import (
 var covPostsMainColumns = []string{
 	"id", "author_email", "author_avatar", "content", "created_at", "image_url",
 	"pinned", "updated_at", "like_count", "comment_count", "liked_by_me", "bookmarked_by_me",
+	"category_id", "category_slug", "category_name",
 }
 
 // covPostsMainRow 依投影順序組一列。avatar 與 updated 可傳 nil，分別代表
@@ -42,7 +43,8 @@ var covPostsMainColumns = []string{
 func covPostsMainRow(id int64, author string, avatar driverValue, content, image string,
 	pinned int64, updated driverValue, likeCount, commentCount, liked, bookmarked int64) []driverValue {
 	return []driverValue{id, author, avatar, content, time.Now(), image,
-		pinned, updated, likeCount, commentCount, liked, bookmarked}
+		pinned, updated, likeCount, commentCount, liked, bookmarked,
+		int64(0), nil, nil}
 }
 
 // covPostsEvilOriginRequest 造一個已登入但 Origin 不在白名單的請求。

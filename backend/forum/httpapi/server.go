@@ -653,6 +653,8 @@ func (s *Server) Handler() http.Handler {
 
 		論壇（讀取可匿名，寫入需登入並限流；分頁讀取吃自己的讀取額度）
 		  /api/forum/posts                requireLoginForWrite → rateLimitRead(read) → rateLimit(write) → handleForumPosts
+		                                 （GET 可帶 ?category=<slug> 只看某一區）
+		  /api/forum/categories           rateLimitRead(read) → handleForumCategories（公開）
 		  /api/forum/images               requireLogin → rateLimit(upload) → handleForumImageUpload
 		  /api/forum/images/delete        requireLogin → rateLimit(write) → handleForumImageDelete
 		                                 （刪除自己上傳、且未被引用的圖片）
@@ -743,6 +745,10 @@ func (s *Server) Handler() http.Handler {
 	// 沒有額度時一個自動翻頁的 bug 就能把整份動態拉完而不會被 429 擋住。
 	// 兩層疊加的順序是「先讀取額度、再寫入額度」，因為 rateLimit 會放行 GET、
 	// rateLimitRead 會放行非 GET —— 反過來疊不會改變結果，但讀起來像兩層都在擋。
+	// 分類清單。公開且匿名可讀：首頁的膠囊列在每一頁都會渲染，而未登入者
+	// 看得到首頁。掛 read 額度是因為它每次都會跑一條 COUNT(*) 子查詢
+	// （每個分類一次），而它不像 unread-count 那樣只回一個整數。
+	mux.HandleFunc("/api/forum/categories", s.rateLimitRead(s.readRateLimiter, s.handleForumCategories))
 	mux.HandleFunc("/api/forum/posts", s.requireLoginForWrite(
 		s.rateLimitRead(s.readRateLimiter, s.rateLimit(s.writeRateLimiter, s.handleForumPosts))))
 	// 圖片上傳與 token 釋放一律需登入：兩者都會動到 mediaRedis 的資源配額。

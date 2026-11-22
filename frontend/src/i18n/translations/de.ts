@@ -136,6 +136,11 @@ export const de: Record<MessageKey, string> = {
     'Sprache auswählen',
   'i18n.current':
     'Sprache: {name}',
+  'category.all': 'Alle',
+  'category.navLabel': 'Beitragskategorien',
+  'category.label': 'Kategorie',
+  'category.uncategorized': 'Ohne Kategorie',
+  'category.loadFailed': 'Kategorien konnten nicht geladen werden',
   'feed.searchPlaceholder':
     'Beiträge durchsuchen',
   'feed.searchAriaLabel':

@@ -66,7 +66,7 @@ export interface FeedOptions {
    * forumPostProjection）。寫成多支 hook 等於把這幾段抄多次，而它們一定會
    * 漂移 —— 某一頁少釋放一次圖片 token 之類的問題只會在那一頁出現。
    */
-  endpoint?: string;
+  endpoint?: string | undefined;
   /**
    * 是否要送出請求。
    *

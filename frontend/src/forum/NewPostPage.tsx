@@ -17,6 +17,7 @@ import { msg, tr, t, usePageTitle, type Message } from '../i18n';
 import { BottomNav, ForumNav, ForumShell, useAuth, usePwaInstall } from './shell';
 import { ForumAvatar } from './ForumAvatar';
 import { deleteForumImage, uploadForumImage } from './useFeed';
+import { useCategories } from './useCategories';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 
 /* 函式而非常數：模組層的物件會把 import 時的語言固定住，切換後就不會跟著換。 */
@@ -82,6 +83,13 @@ export function NewPostPage() {
 
   const [content, setContent] = useState(loadDraft);
   const [files, setFiles] = useState<File[]>([]);
+  /*
+   * 分類（0 = 未分類）。刻意不存進草稿：草稿是「還沒送出的內容」，而分類選擇是
+   * 送給伺服器的一個欄位 —— 把它一起存進 localStorage 會讓「重來一次」撿回一個
+   * 可能已經被站方刪掉的分類 id，而那個 id 在送出時會被後端擋成 400。
+   */
+  const [categoryId, setCategoryId] = useState(0);
+  const categories = useCategories();
   // 存 key+參數或後端回的字串，render 時才翻譯；存字串的話切換語言後這一行不會跟著
   // 換（見 runtime.ts 的「延後翻譯的訊息」）。
   const [status, setStatus] = useState<{ message: Message | string | null; isError: boolean }>({
@@ -262,7 +270,14 @@ export function NewPostPage() {
       try {
         await requestJSON('/api/forum/posts', {
           method: 'POST',
-          json: { content: content.trim(), imageUrls: uploadedURLs, imageUrl: uploadedURLs[0] ?? '' },
+          json: {
+            content: content.trim(),
+            imageUrls: uploadedURLs,
+            imageUrl: uploadedURLs[0] ?? '',
+            // 0 是「未分類」的明確值：後端把它當成一個合法選擇（而不是「沒送」），
+            // 因此這裡恆定送出，不必在兩種形狀之間切換。
+            categoryId,
+          },
           fallback: t('error.fallbackPublish'),
         });
       } catch (error) {
@@ -336,6 +351,34 @@ export function NewPostPage() {
                 value={content}
                 onChange={(event) => setContent(event.target.value)}
               />
+              {/*
+               * 分類。放在內文**之上**而不是之下：它是「這篇要放在哪一區」，決定了
+               * 送出之後會出現在誰的動態裡，而那個決定的時間點在寫之前（寫完才選
+               * 的人，多半是忘了分類這件事）。
+               *
+               * 只在有分類時渲染：一個只有「未分類」的選單是沒有資訊的，而它會
+               * 讓使用者以為這個站有分類功能只是沒設定好。
+               */}
+              {categories.items.length > 0 ? (
+                <div className="field">
+                  <label className="field__label" htmlFor="forum-category">
+                    {t('category.label')}
+                  </label>
+                  <select
+                    id="forum-category"
+                    className="input category-select"
+                    value={categoryId}
+                    onChange={(event) => setCategoryId(Number(event.target.value) || 0)}
+                  >
+                    <option value={0}>{t('category.uncategorized')}</option>
+                    {categories.items.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
               {/*
                 草稿說明緊接在輸入框之下，而不是塞進頁尾那一列：頁尾那一列已經
                 有「email 不會公開」與送出鈕，而草稿是「關於這個輸入框」的行為。

@@ -112,6 +112,11 @@ export const ja: Record<MessageKey, string> = {
      feed
      ========================================================================== */
 
+  'category.all': 'すべて',
+  'category.navLabel': '投稿のカテゴリ',
+  'category.label': 'カテゴリ',
+  'category.uncategorized': '未分類',
+  'category.loadFailed': 'カテゴリの読み込みに失敗しました',
   'feed.searchPlaceholder': '投稿内容を検索',
   'feed.searchAriaLabel': '投稿を検索',
   'feed.searchResultsLabel': '検索結果',

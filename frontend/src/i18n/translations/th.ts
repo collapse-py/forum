@@ -136,6 +136,11 @@ export const th: Record<MessageKey, string> = {
     'เลือกภาษา',
   'i18n.current':
     'ภาษา: {name}',
+  'category.all': 'ทั้งหมด',
+  'category.navLabel': 'หมวดหมู่โพสต์',
+  'category.label': 'หมวดหมู่',
+  'category.uncategorized': 'ไม่มีหมวดหมู่',
+  'category.loadFailed': 'โหลดหมวดหมู่ไม่สำเร็จ',
   'feed.searchPlaceholder':
     'ค้นหาในโพสต์',
   'feed.searchAriaLabel':

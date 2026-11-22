@@ -2,7 +2,7 @@
 #
 # 這個檔的存在理由只有一句：這個專案的不變條件目前靠紀律維持，而紀律的上限是
 # 「有人記得看」。沒有任何自動化閘門的狀態下，加功能等於擴大一個沒有人會自動
-# 檢查的面 —— 詳見 ROADMAP.md 的「為什麼是這個順序」。
+# 檢查的面 —— 詳見 docs/DEVELOPMENT.md 與 docs/ARCHITECTURE.md。
 #
 # 三個 job 的取捨：
 #   backend / files_server  是兩個獨立的 Go 模組。刻意不合併：它們的 go.mod
@@ -59,7 +59,7 @@ jobs:
       # 收益是把「這個專案沒有資料競爭」從靜態審查結論變成實證 —— 這個專案
       # 大量依賴 goroutine 與記憶體共享（metrics.Registry 的 mutex + atomics、
       # 三個 RateLimiter、probeDependencies 的三個並行探測、beginAdminTx 邊界的
-      # defer tx.Rollback()），而 CODE_REVIEW.md 明寫那個結論未經實證。
+      # defer tx.Rollback()）；docs/DEVELOPMENT.md 的 CI 一節說明為何本機跑不了 -race。
       - name: 安裝 C 編譯器（race detector 需要）
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc
 

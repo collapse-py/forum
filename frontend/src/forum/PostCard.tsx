@@ -380,6 +380,19 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
  * 一種，而那會讓它在後臺的標籤指派介面裡看起來可以被移除。
           */}
           <span className="post-meta">
+            {/*
+               * 分類徽章在時間之前，與置頂同一個理由：它是「這篇現在的狀態」，
+               * 而時間是「這篇什麼時候說的」。放在最前面是因為它是讀者掃過一行
+               * 時最先需要知道的定位資訊（這是「技術」區的一篇）。
+               *
+               * 連到分類頁而不是純文字：卡片上的分類是一個「同一區的其他貼文」
+               * 的入口，而那正是分類存在的目的。
+               */}
+            {post.category ? (
+              <a className="category-badge" href={`/forum?c=${encodeURIComponent(post.category.slug)}`}>
+                {post.category.name}
+              </a>
+            ) : null}
             {post.pinned ? <span className="pinned">{t('announce.pinnedBadge')}</span> : null}
             <time>{formatDateTime(post.createdAt)}</time>
             {/*

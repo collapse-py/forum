@@ -221,7 +221,7 @@ Google userinfo → email
 | 層 | 說明 |
 | --- | --- |
 | `SameSite=Lax` cookie | 擋跨站 POST。**主要防線** |
-| Origin / Referer 白名單 | 30 個呼叫點，每一條改變資料的路徑都要呼叫 |
+| Origin / Referer 白名單 | 42 個呼叫點，每一條改變資料的路徑都要呼叫 |
 | CSP | 偏向 XSS |
 
 `csrf_guard_test.go` 用 AST 走訪每個 handler 的呼叫圖，找出缺守衛的路徑。**這支測試抓到

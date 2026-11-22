@@ -2,6 +2,16 @@
 
 怎麼跑測試、專屬的不變條件 analyzer、CI 跑什麼。
 
+push 之前想一次跑過本機跑得動的所有閘門，在專案根執行：
+
+```bash
+./check.sh                 # build / vet / test / 覆蓋率地板 / typecheck / i18n / invariants
+FORUM_RACE=1 ./check.sh    # 加上 -race（需 gcc/CGO）
+./check.sh backend         # 只跑一組：backend | files | frontend | invariants
+```
+
+它刻意不跑需要真實 MySQL 的 `migrations`、需要完整 git 歷史的 `secrets`，以及本機 Windows 通常沒 gcc 的 `-race`；這三樣由 CI 負責。`check.sh` 的每一條指令都與 `.github/workflows/ci.yml` 對應。
+
 - [測試](#測試)
 - [不變條件 analyzer](#不變條件-analyzer)
 - [CI](#ci)
@@ -66,7 +76,7 @@ miniredis）直接執行，不需要真的監聽任何連接埠。
 | 稽核與操作同生共死：`beginAdminTx` → **檢查** `recordAdminAction` 的錯誤 → `tx.Commit()` | `auditcheck` analyzer |
 | `/api/admin/*` 的 handler 在 method 分派**之前**呼叫 `requireAdminForum` | `adminauth` analyzer |
 | `withBlocklistHandler` 只在 `applyRateLimit` 內被呼叫（單一掛載點） | `blocklistmount` analyzer |
-| 十七個 HTML 殼在三處同步 | `frontend_shells_test.go` |
+| 十九個 HTML 殼在三處同步 | `frontend_shells_test.go` |
 
 前三條是 `tools/invariants` 這個獨立 Go 模組裡的 `go/analysis` analyzer。**失敗模式是編譯失敗**（`go vet` 回報），而不是「有人沒注意到」。
 
@@ -90,13 +100,14 @@ cd ../backend && go run ./tools/coveragefloor <單一模組的 coverage.out> 75.
 
 ## CI
 
-`.github/workflows/ci.yml` 有七個 job：
+`.github/workflows/ci.yml` 有八個 job：
 
 | job | 做什麼 |
 | --- | --- |
 | `backend` | build、`go vet`、`go test -race`（CGO 開啟就是為了它）、逐套件覆蓋率地板 |
 | `files_server` | 同上 |
 | `frontend` | `npm ci`、`typecheck`、`build`、`verify-catalogs` |
+| `ios` | 在 macOS runner 上 `npm run build:ios` + `cap sync ios` + `xcodebuild` 模擬器編譯（不簽章，理由見 `ci.yml`） |
 | `coverage-floor` | 合併兩個模組的覆蓋率，檢查是否 ≥ **75.0** |
 | `invariants` | 建置並執行分析器，加上分析器自測 |
 | `migrations` | 起真實 MySQL 8.0.29，跑 `forum/data` 的遷移測試，以及 `forum/httpapi`、`forum/purge`、`forum/audit`、`forum/metrics` 裡需要真實 MySQL 的那幾組 |
@@ -131,7 +142,11 @@ cd ../backend && go run ./tools/coveragefloor <單一模組的 coverage.out> 75.
 
   2026-10-29 重測 `files_server`（本機 `go test -coverprofile`，不含真實 Redis 與 S3）：**90.4%**。那個數字在中間一度是 **84.8%** —— 加入 `imagepolicy.go` 之後，那幾條「半壞的檔案被拒而不是被截斷」的錯誤分支沒有測試，而那些正是這個功能最安靜的失效方式（截斷一份半壞的 GIF 會得到一個「存在但播不出來」的檔案，而掛在貼文上的症狀是破圖，沒有任何錯誤）。補上 malformed GIF／WebP／VP8X／VP8L 與 corrupt JPEG／PNG 的拒收測試之後回到 90.4%。剩下未覆蓋的分支是**防禦性的**：`jpeg.Encode`／`png.Encode` 的失敗回傳、`fitSize` 裡那两個「夾到上限」的分支（`scale` 是從兩個上限取較小的那個，因此 `w*scale ≤ maxWidth` 恒成立，走不到）、`gifIsLoopApp` 的截斷分支（`gifSubBlocks` 已經先驗過長度）。留著它們而不是刪掉，是因為改四捨五入或改走位時它們就會變成有意義的那一條。
 
-  **本機跑不了 CI 那條 `-race`。** `go test -race` 需要 `CGO_ENABLED=1`，而 Windows 上沒有 C 編譯器時它直接失敗（實測：`go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`）。CI 在 Linux runner 上跑它，因此這裡的本地結果與 CI 的差別只有 race，不是測試內容。要在本機驗 race 需要裝一個 C 編譯器（`go env -w CGO_ENABLED=1` 加上可用的 gcc）。
+  2026-11-20 重測（本機 `go test -coverprofile`，不含真實 MySQL）：backend 合計 **85.6%**、files_server **90.4%**、合併 **86.0%**，皆高於 75.0 地板。逐套件：`forum`（main）75.2%、`audit` 97.1%、`auth` 88.6%、`config` 87.2%、`data` 84.5%、`es` 92.8%、`httpapi` 85.6%、`idgen` 88.6%、`ipban` 92.9%、`logger` 86.8%、`metrics` 75.9%、`purge` 86.3%、`push` 88.7%、`session` 87.7%、`coveragefloor` 98.0%。
+
+  跟上面的 10-28 快照相比有兩個新套件：`idgen`（積雪演算法）與 `push`（FCM，11-15 的 commit 加入）。`push` 一開始只有 **74.2%**，低於逐套件地板 75.0 —— 也就是說它在 CI 上會讓 backend job 紅燈，而 `coveragefloor` 的 `--expect-packages` 擋不到這件事（套件還在，只是覆蓋率不夠）。補上三個有行為斷言的測試（`Error()` 的文字、`parseError` 的非 JSON／截斷降級、service account 檔案的合法路徑）後回到 88.7%；補的是檔頭註解寫了卻沒人測的分支，不是為了把數字湊高。這個例子是逐套件地板存在的理由：總覆蓋率那時候是 85.5%，完全看不出有一個套件已經低於地板。
+
+  **本機跑不了 CI 那條 `-race`。** `go test -race` 需要 `CGO_ENABLED=1`，而 Windows 上沒有 C 編譯器時它直接失敗（實測：`go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`）。CI 在 Linux runner 上跑它，因此這裡的本地結果與 CI 的差別只有 race，不是測試內容。要在本機驗 race 需要裝一個 C 編譯器（`go env -w CGO_ENABLED=1` 加上可用的 gcc），或在本機跑 `FORUM_RACE=1 ./check.sh`。
 
 ---
 
