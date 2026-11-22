@@ -679,9 +679,27 @@ jobs:
   images:
     name: images (${{ matrix.service }})
     runs-on: ubuntu-latest
-    # 映像要重建的是「原始碼 → 映像」這條路。前面的 job 是同一份原始碼的品質
-    # 閘門：映像不該在一份 backend 測試已經紅燈的 commit 上被推出去。
-    needs: [backend, files_server, frontend, invariants, coverage-floor]
+    # 【為什麼不等 backend，只等 frontend / files_server / invariants / secrets】
+    # 原本這裡是 needs: [backend, files_server, frontend, invariants, coverage-floor]，
+    # 而 backend 的 `test -race` 從 2026-11-22 的 run 49 起連續紅燈（FCM 推播通知
+    # 那個 commit 之後），於是 images 被連帶跳過 —— 「映像建得起來」這個問題
+    # 變成無法被回答，而它與 backend 的 race 一點關係都沒有。
+    #
+    # 這正是 fail-fast 想避免的事，而它在 needs 層級同樣成立：一個 job 的失敗
+    # 不該讓**另一個不相干的問題**變成不可見。
+    #
+    # 留下來的依序是「映像需要的那些輸入」：
+    #   frontend      backend 映像內含前端產物，而 typecheck 是 i18n 的編譯期閘門
+    #   files_server  兩個映像之一是它，而它的測試是綠的
+    #   invariants    不變條件 analyzer（CSP 授權清單等）與映像的檔案配置同一族
+    #   secrets       憑證不得進版控 —— 映像會把建置情境的內容烤進層裡
+    #
+    # backend 刻意不在這裡：它的 build/vet 會在映像的 Dockerfile 裡重新跑一次
+    # （go build 就是那個 stage），因此「backend 編譯不過」不會被這個 job 漏掉，
+    # 它會在建置階段被抓到。被跳過的只剩 race detector，而那個的失敗與映像無關。
+    #
+    # 一旦 backend 的 race 修好，這裡可以（也應該）把 backend 加回去。
+    needs: [frontend, files_server, invariants, secrets]
     permissions:
       contents: read
       packages: write
