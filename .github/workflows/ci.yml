@@ -807,13 +807,26 @@ jobs:
           # 出問題（它其實是預設值）。
           load: true
           tags: ghcr.io/${{ github.repository }}-${{ matrix.service }}:ci-${{ github.sha }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}-${{ matrix.service }}:buildcache
-          # cache-to 只在 push 事件啟用（那時 token 有 write）。PR 從 fork 開過來時
-          # GITHUB_TOKEN 是唯讀的，登入會**成功**但寫入會被拒 —— buildx 在 cache-to
-          # 那一步才失敗，而那已經是建完前端與後端之後。cache-from 兩邊都寫：
-          # 本倉庫的 PR 讀得到自己的 :buildcache，fork 的 PR 讀不到只是「建得比較
-          # 慢」，不是「建不出來」—— 後者會讓外部貢獻者每次都被擋。
-          cache-to: ${{ github.event_name == 'push' && format('type=registry,ref=ghcr.io/{0}-{1}:buildcache,mode=max', github.repository, matrix.service) || '' }}
+          # 【為什麼快取用 type=gha 而不是 registry】
+          # 原本寫 `type=registry,ref=ghcr.io/...:buildcache`，而那是這個 job
+          # 第一個**寫** GHCR 的操作 —— 它比 push 映像更早發生。GHCR 對還不存在的
+          # 套件拒絕寫入，於是 backend 在建置階段就以
+          #   denied: permission_denied: write_package
+          # 失敗（run 55 實測），而真正的 push 步驟根本沒跑到。
+          #
+          # 那個錯誤特別不值得：它讓「映像建不建得起來」被一個與建置無關的
+          # registry 權限問題擋住。
+          #
+          # type=gha 用的是 runner 自帶的 Actions cache，完全不碰 registry，
+          # 因此建置階段不需要任何 GHCR 權限。push 映像變成這個 job 唯一寫
+          # GHCR 的地方，而那時套件已經被第一次推送建立。
+          #
+          # scope 必須每個 matrix leg 一個：Actions cache 的配額是**整個 repo
+          # 共用 10 GB**，而 backend 與 files_server 的層完全不同 —— 共用一個
+          # scope 會讓兩個映像互相把對方的快取擠掉，症狀是「每次建置都 miss」。
+          # 用 matrix.service 當 suffix 讓它們各自獨立。
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
       # -----------------------------------------------------------------------
       # 驗證：這個映像的檔案配置真的對嗎
