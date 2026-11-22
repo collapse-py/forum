@@ -865,7 +865,16 @@ jobs:
           cid="$(docker create "$IMAGE")"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
 
+          # probe 目錄必須先存在：docker cp 的目標父目錄不存在時會以
+          #   invalid output path: directory "..." does not exist
+          # 失敗，而那個訊息看起來像「映像裡沒有這個檔案」。
+          #
+          # 這個坑只對**空目錄**發作，因此它挑中的正好是 /app/config 與
+          # /app/logs 這兩個掛載點（run 56 實測：七條路徑裡只有這兩條報
+          # 「不在映像裡」，而它們其實存在）。
           probe="$RUNNER_TEMP/probe"
+          rm -rf "$probe"
+          mkdir -p "$probe"
           failed=0
           while IFS= read -r path; do
             [ -n "$path" ] || continue
