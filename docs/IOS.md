@@ -86,6 +86,26 @@ iOS 不使用 Android 的 `Browser.open` + `appUrlOpen` 流程：`SFSafariViewCo
 - 若日後改用 Universal Links，後端與 `apple-app-site-association` 都要另外設定；
   目前的 custom scheme 流程不需要 Associated Domains。
 
+### Cookie 持久化
+
+登入狀態是 WebView 裡那把 `FORUM_forum` session cookie（HttpOnly，`Expires` 由
+`SESSION_EXPIRE_HOURS` 決定並在每個請求滑動續期）。iOS 端**不需要任何額外設定**：
+
+- `CAPBridgeViewController` 建 `WKWebViewConfiguration()` 時沒有覆寫 `websiteDataStore`，
+  因此用的是預設的 `WKWebsiteDataStore.default()` —— 這是**持久化**的 store，
+  cookie 跨 App 重啟還在。
+- 它同時設 `HTTPCookieStorage.shared.cookieAcceptPolicy = .always`，並掛上
+  `CapacitorWKCookieObserver`，讓 WKWebView 的 cookie 變動同步回
+  `HTTPCookieStorage.shared`（反之亦然）。
+
+Android 端則需要顯式 `CookieManager.flush()`（見
+[`ANDROID_PUSH.md`](ANDROID_PUSH.md#cookie-持久化登入態)），因為 WebView 何時把
+帶 `Expires` 的 cookie 寫進磁碟由平台決定。
+
+`CapacitorCookies` 外掛（`plugins.CapacitorCookies.enabled`）刻意**不開**：它只影響
+JS 可見的 `document.cookie`（本專案唯一一個是 `FORUM_lang`），而登入 cookie 是
+HttpOnly，兩者無關；開啟只會讓 `document.cookie` 的每次讀寫都走 `prompt()` 橋。
+
 ## 推播
 
 iOS 端**不實作推播**。FCM 的 Android 推播已完整接好（見

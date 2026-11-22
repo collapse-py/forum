@@ -18,6 +18,31 @@ public class MainActivity extends BridgeActivity {
         createNotificationChannel();
     }
 
+    // WebView 的 cookie 預設只留在記憶體；程序被系統回收後，session cookie
+    // 有沒有寫進磁碟決定「重開 App 還是登入狀態」。少了這兩個 flush，症狀是
+    // 使用者重開 App 後看到登入頁 —— 而伺服器端一切正常（session 仍在 Redis），
+    // 只是 WebView 的 cookie jar 沒了。
+    //
+    // CookieManager 刻意寫全名而不 import：java.net.CookieManager 與
+    // android.webkit.CookieManager 同名，import 其中一個會讓另一個變成伏筆。
+    @Override
+    public void onPause() {
+        super.onPause();
+        // 進背景是「隨時可能被回收」的第一個訊號：使用者按 home、切到別的 App、
+        // 或從 recents 回來時都會經過這裡。
+        android.webkit.CookieManager.getInstance().flush();
+    }
+
+    @Override
+    public void onDestroy() {
+        // Activity 結束（從 recents 划掉、或系統回收）是寫入磁碟的最後機會。
+        // 這裡只 flush、「不」清任何 cookie：清 cookie 是登出的職責（後端
+        // /api/logout 已撤銷 Redis session），在銷毀時清掉會讓「系統關掉 App」
+        // 等同一次登出。
+        android.webkit.CookieManager.getInstance().flush();
+        super.onDestroy();
+    }
+
     // IMPORTANCE_HIGH 讓通知以 heads-up 形式彈出（與後端 priority: HIGH 對齊）。
     // 使用者仍可進入系統設定調整這個 channel，因此這裡只是預設值。
     private void createNotificationChannel() {

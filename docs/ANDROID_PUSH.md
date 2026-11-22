@@ -154,7 +154,7 @@ HEAD 就存在；本次新增的是 manifest / MainActivity / strings / colors /
 | 位置 | 內容 |
 | --- | --- |
 | `AndroidManifest.xml` | `POST_NOTIFICATIONS` 權限；FCM 預設 notification channel / icon / color 三個 `meta-data` |
-| `MainActivity.java` | `onCreate` 建立 `forum_notifications` notification channel（`IMPORTANCE_HIGH`） |
+| `MainActivity.java` | `onCreate` 建立 `forum_notifications` notification channel（`IMPORTANCE_HIGH`）；`onPause` / `onDestroy` 呼叫 `CookieManager.flush()`（登入態持久化，見下節） |
 | `res/values/strings.xml` | `forum_notification_channel_id` = `forum_notifications`（三處必須一致） |
 | `res/values/colors.xml` | `push_notification_color`（通知強調色） |
 | `res/drawable/ic_stat_notification.xml` | 狀態列單色小圖示（只取 alpha 通道） |
@@ -165,6 +165,40 @@ HEAD 就存在；本次新增的是 manifest / MainActivity / strings / colors /
 > `channel_id` 必須三處一致：後端 `push.Sender`（`forum_notifications`）、
 > `AndroidManifest` 的 `default_notification_channel_id`、`MainActivity` 建立的 channel。
 > 不一致時推播會掉進系統預設 channel（使用者無法調整，且後端指定的 channel 不生效）。
+
+### Cookie 持久化（登入態）
+
+App 是遠端網頁殼（`server.url` 指向正式站台），登入狀態完全靠 WebView cookie jar 裡
+那把 `FORUM_forum` session cookie（後端 `session.Manager`，HttpOnly、`Expires` 為
+`SESSION_EXPIRE_HOURS` 的滑動續期）。WebView 的 cookie 預設只在記憶體，Android 何時
+把「帶 Expires 的 cookie」寫進磁碟由平台決定 —— 少了顯式 flush，「App 被系統回收後
+重開」就可能拿到空的 cookie jar，而伺服器端的 session 還在 Redis（症狀是「重開 App
+看到登入頁」，但後端沒有任何錯誤）。
+
+因此 `MainActivity` 在 `onPause()`（進背景）與 `onDestroy()`（Activity 結束）各呼叫
+一次 `android.webkit.CookieManager.getInstance().flush()`：
+
+- 只 flush、**不**清任何 cookie。登出是 `/api/logout` 的職責（後端同時撤銷 Redis
+  session），在銷毀時清掉會讓「系統關掉 App」等同一次登出。
+- `CookieManager` 刻意寫全名而不 import：`java.net.CookieManager` 與
+  `android.webkit.CookieManager` 同名。
+
+iOS 不需要對應的設定：WKWebView 用 `WKWebViewConfiguration()` 的預設
+`websiteDataStore`（即 `WKWebsiteDataStore.default()`，持久化），而
+`CAPBridgeViewController` 已設 `HTTPCookieStorage.shared.cookieAcceptPolicy = .always`
+並掛上 `CapacitorWKCookieObserver` 做雙向同步（見 `docs/IOS.md`）。
+
+`CapacitorCookies` 外掛（`capacitor.config.ts` 的 `plugins.CapacitorCookies.enabled`）
+刻意**不開**：它只影響 JS 可見的 `document.cookie`（本專案唯一一個是 `FORUM_lang`），
+而登入 cookie 是 HttpOnly、由原生層保存，兩者無關。開啟反而會讓 `document.cookie`
+的每次讀寫都跨原生橋（Android 是 `addJavascriptInterface`、iOS 是 `prompt()`），
+而 `CapacitorCookies.load()` 的 `removeSessionCookies()` 只會清掉「沒有 Expires」的
+session cookie，同樣碰不到登入 cookie —— 也就是說開它對本問題沒有幫助，只有成本。
+
+> `CapacitorCookies` 在 `Bridge` 啟動時就會被 eager load（`registerPlugin` +
+> `PluginHandle`），因此 `load()` 裡的 `removeSessionCookies()` 目前**已經**在每次
+> App 啟動時跑一次。它不會影響登入態（登入 cookie 有 `Expires`），但這件事值得記在
+> 這裡：若日後有人改用「沒有 Expires 的 session cookie」，那行程就會變成登出。
 
 ## 前端行為
 
