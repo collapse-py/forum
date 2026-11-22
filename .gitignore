@@ -91,3 +91,7 @@ frontend/android/local.properties
 frontend/android/app/google-services.json
 frontend/android/.idea/
 *.apk
+
+# 本機 AI 工具的記憶／工作目錄。內容是開發對話的摘要與待辦，不是專案產物，
+# 也不該跟著 commit 進到別人的機器上。
+.workbuddy-ai/
