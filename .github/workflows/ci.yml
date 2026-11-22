@@ -638,3 +638,295 @@ jobs:
           expect_blocked "$tmp/dsn.conf" "$backend_keys"
           expect_blocked "$tmp/toml.mod.conf" "$files_keys"
           exit $status
+
+  # ---------------------------------------------------------------------------
+  # 映像建置與推送（ghcr.io）
+  # ---------------------------------------------------------------------------
+  #
+  # 【這個 job 補的是什麼】
+  # deploy/build-images.ps1 在**開發者自己的機器上**建映像，產物是本機那兩個
+  # 沒有 namespace 的 forum-backend / forum-files_server 標籤，並用它自己的
+  # Test-BackendImage 驗證檔案配置。那支腳本的驗證是整個專案最有價值的一段 ——
+  # 但它需要一台有 Docker 的機器，也就是「只有已經會做這件事的人才有」。
+  #
+  # 這個 job 讓同一組不變條件在**另一台機器**上被驗證：CI runner 是 Linux、
+  # 乾淨、每次都從零開始。本機能建、CI 也能建，才叫「映像可重建」。
+  #
+  # 【為什麼用 buildx 而不是 `docker build`】
+  # build-images.ps1 刻意用 docker build，因為 `docker compose build` 會先插值
+  # 整份 compose 檔，而 mysql/redis 的密碼寫成 ${VAR:?...} —— 那會讓打包依賴一份
+  # 含明文密碼的 deploy/settings.conf（該檔在 .gitignore 裡）。這裡不受那個限制，
+  # 而 buildx 給的是 --cache-from / --cache-to：backend 映像要跑 npm ci 加兩次 Go
+  # 編譯，沒有跨 run 的層快取是每次 3–5 分鐘。
+  #
+  # 快取推到**另一個 tag**（:buildcache）而不是複用 :latest：複用會讓「push 失敗
+  # 一半」變成「latest 指向的東西與快取不一致」，而那正是下一次建置會拿到錯誤
+  # 快取的原因。
+  #
+  # 【為什麼 load: true】
+  # buildx 建好的映像留在 builder 的內部快取裡，`docker images` 看不到它 ——
+  # 而本 job 的驗證步驟需要對映像跑 docker create/cp。少了 load，驗證會以
+  # 「映像不存在」失敗，而真正的建置是成功的。這是 buildx 最容易誤判的一點。
+  #
+  # 成本是匯出一份完整的 docker archive（映像幾十 MB），在 backend 上是值得的：
+  # 那個映像的四種「建置成功但不能用」全部沒有錯誤訊息（見 build-images.ps1）。
+  #
+  # 【兩個映像同一個 job，用 matrix 分開】
+  # 建置情境不同：backend 是倉庫根（它需要 backend/ 與 frontend/ 兩邊的原始碼，
+  # 見 backend/Dockerfile 檔頭），files_server 是它自己的目錄。fail-fast: false
+  # 讓一個壞掉時另一個仍然推得上去 —— 否則修好 files_server 之前 backend 也卡在
+  # 同一個紅燈上，而那與 backend 的品質無關。
+  images:
+    name: images (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    # 映像要重建的是「原始碼 → 映像」這條路。前面的 job 是同一份原始碼的品質
+    # 閘門：映像不該在一份 backend 測試已經紅燈的 commit 上被推出去。
+    needs: [backend, files_server, frontend, invariants, coverage-floor]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: backend
+            context: .
+            dockerfile: backend/Dockerfile
+            # 這張清單與 deploy/build-images.ps1 的 Test-BackendImage 刻意是同一組，
+            # 而不是各寫一份：兩份清單會漂移，而漂移的症狀是「CI 說映像沒問題、
+            # 部署後 PWA 圖示 404」。
+            verify_paths: |
+              /app/forum
+              /app/frontend/dist/forum-profile.html
+              /app/frontend/dist/forum-manifest.json
+              /app/frontend/dist/service-worker.js
+              /app/frontend/asset/logo.png
+              /app/config
+              /app/logs
+          - service: files_server
+            context: ./files_server
+            dockerfile: Dockerfile
+            verify_paths: |
+              /app/files_server
+              /app/storage
+    steps:
+      - uses: actions/checkout@v4
+
+      # ubuntu-latest 自帶的 docker 能 build，但它的預設 builder 不支援
+      # --cache-to type=registry —— 那些選項需要 BuildKit 的 docker-container
+      # driver，也就是 setup-buildx-action 建立的那個。
+      - uses: docker/setup-buildx-action@v3
+
+      # 只在 push 事件登入：PR 從 fork 開過來時 GITHUB_TOKEN 是唯讀的，登入會
+      # **成功**（它只是寫入一個唯讀 token），失敗延後到 push 那一步，而訊息是
+      # "denied: ..." —— 完全不會指向「這是 fork 的 PR，本來就不該推」。
+      - name: 登入 GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 標籤在 push 與 PR 上刻意不同，而這不是為了省事：
+      #
+      #   push（main）：  :latest  + :sha-<完整 sha>
+      #   PR：            只 :sha-<完整 sha>，加上 -pr-<編號>
+      #
+      # 為什麼 PR 不給 :latest：那個標籤會在 main 移動時變，PR 不該去動它。
+      # 為什麼 PR 要 -pr-<編號>：只有 sha 時，驗證步驟與「這個 PR 的映像」之間
+      # 要靠字串拼接對照，而失敗訊息會是一串看不出所以然的十六進位。
+      #
+      # 為什麼 push 需要 sha 標籤：compose 檔沒有 image 欄位（它用本機的
+      # forum-backend 這個名字），因此「我現在跑的是哪一個版本」在容器部署下
+      # 唯一能被回答的方式就是映像標籤。:latest 會在每一次 push 後移動。
+      - name: 推導映像標籤
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-${{ matrix.service }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long
+            type=ref,event=pr,prefix=pr-
+
+      # 【為什麼分成「load 建置」與「push」兩步，而不是一個步驟同時 load + push】
+      # buildx 的 docker exporter 只接受**單一**輸出：`--output type=docker` 與
+      # `--push` 相斥，buildx 會以
+      #   "multiple outputs are not supported with the docker exporter"
+      # 結束。build-push-action 因此也不能同時給 load: true 與 push: true ——
+      # 靜靜忽略其中一個才是更糟的結果，而那正是「驗證步驟說映像不在本機」的來源。
+      #
+      # 所以這裡先 load（不推），驗證檔案配置，通過之後才 push。這個順序是刻意的：
+      # **驗證在推送之前**。四種「建置成功但映像不能用」的失敗模式全部沒有錯誤訊息
+      # （見 build-images.ps1 的 Test-BackendImage），把它們擋在 registry 之前，
+      # 比推上去之後再靠部署失敗發現便宜得多。
+      #
+      # 刻意不在 push: false 時省略 build：PR 也要建，而那是「這個 PR 改了
+      # Dockerfile 或 COPY 目的地」唯一的自動檢查 —— 正是那種改動最需要被擋。
+      #
+      # 【為什麼要一個明確的驗證用 tag，而不直接用 metadata-action 的輸出】
+      # metadata-action 在 push 事件上會產出**兩個**標籤（:latest 與 :sha-<sha>），
+      # 而 buildx 的 `load` 只把**其中一個**載入 docker image store —— 具體是哪一個
+      # 不是契約。驗證步驟因此不能靠「第一個標籤就在本機」這個假設。
+      #
+      # 這裡給 build-push-action 一個明確的、只有這次建置在用的標籤
+      # （:ci-<sha>），load 的就是它。metadata-action 的輸出仍然給 push 步驟用，
+      # 而 `:ci-<sha>` 只是本機的一個過路標籤 —— 它不會被推上去。
+      - name: 建置映像（載入本機以便驗證）
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          # load: true 就是「不推，只載入本機」——不要同時寫 push: false，那是多餘的
+          # 一份事實，而兩份事實會在有人以為 push: false 是「關掉推送」的開關時
+          # 出問題（它其實是預設值）。
+          load: true
+          tags: ghcr.io/${{ github.repository }}-${{ matrix.service }}:ci-${{ github.sha }}
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}-${{ matrix.service }}:buildcache
+          # cache-to 只在 push 事件啟用（那時 token 有 write）。PR 從 fork 開過來時
+          # GITHUB_TOKEN 是唯讀的，登入會**成功**但寫入會被拒 —— buildx 在 cache-to
+          # 那一步才失敗，而那已經是建完前端與後端之後。cache-from 兩邊都寫：
+          # 本倉庫的 PR 讀得到自己的 :buildcache，fork 的 PR 讀不到只是「建得比較
+          # 慢」，不是「建不出來」—— 後者會讓外部貢獻者每次都被擋。
+          cache-to: ${{ github.event_name == 'push' && format('type=registry,ref=ghcr.io/{0}-{1}:buildcache,mode=max', github.repository, matrix.service) || '' }}
+
+      # -----------------------------------------------------------------------
+      # 驗證：這個映像的檔案配置真的對嗎
+      # -----------------------------------------------------------------------
+      #
+      # 四種「建置成功、容器也起來了、但功能是壞的」情況（/asset/ 位置不一致、
+      # /app/logs 是 root、前端產物沒進映像、設定檔掛載點不存在）在 build 的輸出
+      # 裡完全看不出來 —— 理由見 build-images.ps1 的 Test-BackendImage 檔頭。
+      #
+      # 這裡**不**重跑 /app/forum -check：那個需要 backend/config/config.conf，
+      # 而映像裡刻意沒有它（設定檔是執行期 bind mount 的）。-check 回答的是
+      # 「這份設定檔能不能被這個映像讀懂」，那是部署機器上的事。
+      #
+      # docker create 而不 run：distroless 沒有 /bin/sh，exec 任何東西都會以
+      # "exec: /bin/sh: no such file or directory" 結束 —— 那正是它先被引發的
+      # 原因。create + cp 是唯一能在不啟動行程的情況下讀取映像檔案的手段。
+      - name: 驗證映像檔案配置
+        env:
+          # 驗證對象就是建置步驟 load 的那一個標籤，而不是 metadata-action 的輸出
+          # （理由見建置步驟的說明：load 只保證載入它收到的那些 tag，而 :ci-<sha>
+          # 是明確唯一的那一個）。
+          IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.service }}:ci-${{ github.sha }}
+          PATHS: ${{ matrix.verify_paths }}
+        run: |
+          set -euo pipefail
+
+          # load: true 讓映像留在本機的 docker image store。若這一行失敗，真正的原因
+          # 是 build-push-action 的 load 沒有生效，而不是「映像裡少東西」——
+          # 所以訊息要說清楚是哪一種。
+          if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "::error::映像不存在於本機：$IMAGE（build-push-action 的 load 沒有生效）"
+            exit 1
+          fi
+          echo "驗證 $IMAGE"
+
+          cid="$(docker create "$IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+
+          probe="$RUNNER_TEMP/probe"
+          failed=0
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            if docker cp "$cid:$path" "$probe" >/dev/null 2>&1; then
+              echo "OK  $path"
+            else
+              echo "::error::$path 不在映像裡"
+              failed=1
+            fi
+          done <<< "$PATHS"
+
+          # 掛載點擁有權：named volume 第一次建立時會**繼承**映像裡那個目錄的
+          # 擁有者。若它是 root，非 root 的行程會在啟動後第一次寫 server.log 時
+          # 才失敗 —— 症狀是「容器起來了、log 檔卻沒有」。65532 是 distroless 的
+          # nonroot UID。
+          #
+          # 用 PATHS 判斷「這是不是 backend 映像」，而不是再寫一次 matrix.service：
+          # 清單裡有 app/config 的話它就是那個映像，而這個判斷因此只有一份事實
+          # （verify_paths），不會在新增服務時忘記同步。
+          #
+          # 為什麼用 Python 讀 tar 而不是 tar -tv + awk：前者的 `ls -l` 風格欄位
+          # 在不同平台/版本之間**不是穩定的契約** —— Windows 的 bsdtar 把
+          # "uid/gid" 印成一個 token，GNU tar 印成兩個，日期又隨 locale 變成一個
+          # 或兩個 token。任何寫死欄位數的 awk 都會在其中一種上靜靜地失配，而
+          # 失配的症狀是「找不到這個目錄」而不是「擁有權不對」。tarfile 的
+          # TarInfo 有明確的 .uid / .gid / .name，沒有那個歧義。
+          if echo "$PATHS" | grep -q 'app/config'; then
+            docker export "$cid" -o "$RUNNER_TEMP/image.tar"
+            # set -e 會讓 python 的非 0 結束碼直接中止這一段，因此這裡用 if 包住
+            # 而不是靠 $?（$? 在 set -e 下根本走不到下一行）。
+            if python - "$RUNNER_TEMP/image.tar" <<'PY'
+          import sys, tarfile
+          wanted = {"app/config": "65532:65532", "app/logs": "65532:65532"}
+          with tarfile.open(sys.argv[1]) as tar:
+              seen = {}
+              for member in tar:
+                  name = member.name.rstrip("/")
+                  if name in wanted:
+                      seen[name] = "%d:%d" % (member.uid, member.gid)
+          bad = 0
+          for name, want in wanted.items():
+              got = seen.get(name)
+              if got is None:
+                  print("::error::%s 不在映像裡（擁有權無從確認）" % name)
+                  bad = 1
+              elif got != want:
+                  print("::error::%s 擁有權是 %s，應為 %s" % (name, got, want))
+                  bad = 1
+              else:
+                  print("OK  %s 擁有權 %s" % (name, got))
+          sys.exit(bad)
+          PY
+            then
+              :
+            else
+              failed=1
+            fi
+          fi
+
+          exit $failed
+
+      # -----------------------------------------------------------------------
+      # 推送
+      # -----------------------------------------------------------------------
+      #
+      # 【為什麼推的是本機那個映像，而不是叫 buildx 再建一次】
+      # buildx 的第二次建置會得到一個**不同的** image ID：第一層的 COPY 指令沒有
+      # 變，但 docker build 的每次 `RUN` 都會產生新的 layer  digest（快取命中時
+      # 才會重用）。就算全部命中快取，buildx 匯出的 image ID 也不一定與
+      # `load` 進 docker image store 的那個相同 —— 兩者走的是不同的 exporter。
+      #
+      # 症狀會是「驗證過的映像與 registry 上的映像不是同一個」。這個 job 的
+      # 價值在於「驗證通過才推」，而第二次建置讓這個不變條件變成裝飾。
+      #
+      # 因此這裡把本機那個映像（:ci-<sha>，也就是驗證步驟 docker create 的那一個）
+      # 重新標記成 metadata-action 算出的每個標籤，然後逐一推送。多個標籤指向
+      # 同一個 image ID 不會多佔空間，而它們在 registry 上就是同一個映像。
+      #
+      # 重新標記是必要的一步：metadata-action 只算出標籤**名稱**，它不建映像。
+      # 少了這一步，docker push 會回 "An image does not exist locally"。
+      #
+      # 只在 push 事件執行：PR 不該動 ghcr.io 上的任何標籤，包含 :latest。
+      - name: 推送映像到 GHCR
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.service }}:ci-${{ github.sha }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+
+          if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "::error::本機找不到 $IMAGE（建置步驟的 load 沒有生效）"
+            exit 1
+          fi
+
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "==> $IMAGE -> $tag"
+            docker tag "$IMAGE" "$tag"
+            docker push "$tag"
+          done <<< "$TAGS"
