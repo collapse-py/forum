@@ -56,7 +56,9 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          zip -r "$RUNNER_TEMP/frontend-dist.zip" .
+          # -9 用最高 deflate 壓縮率；App 端的 ZipInputStream 只支援 stored/deflate，
+          # 不能改用 bzip2/zstd 等其他壓縮法。
+          zip -9 -r "$RUNNER_TEMP/frontend-dist.zip" .
 
       - name: 建立 GitHub Release 並上傳前台壓縮檔
         env:

@@ -38,8 +38,12 @@ android {
             if (hasReleaseKeystore) {
                 signingConfig signingConfigs.release
             }
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Release APK 開啟 R8 縮減與資源縮減：Capacitor 的 consumer rules 會保留
+            // 反射載入的外掛類別（見 node_modules/@capacitor/android/capacitor/
+            // proguard-rules.pro），其餘未使用的程式碼與資源會被移除。
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 }
