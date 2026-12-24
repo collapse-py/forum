@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     自動遞增前台版本號、commit、建立 frontend-v* 標籤並推送，觸發 GitHub Release。
 
@@ -60,6 +60,9 @@
     ./script/release-frontend.ps1 -Part minor -Message "feat: 新版首頁"
     遞增 minor，並使用自訂 commit 訊息。
 #>
+# 本檔案必須以「UTF-8 with BOM」儲存：Windows PowerShell 5.1 讀沒有 BOM 的
+# UTF-8 腳本時會用系統 ANSI 碼頁解碼，中文註解與字串會變亂碼並造成語法錯誤。
+# 編輯器若把開頭的 BOM 去掉，請存回去。
 [CmdletBinding()]
 param(
     [ValidateSet('patch', 'minor', 'major')]
