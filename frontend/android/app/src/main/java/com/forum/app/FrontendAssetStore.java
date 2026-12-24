@@ -294,8 +294,8 @@ public final class FrontendAssetStore {
         if (relativePath.isEmpty() || relativePath.startsWith("/") || relativePath.contains("..")) {
             return null;
         }
-        InputStream stream = openBundleFile(relativePath);
-        if (stream == null) return null;
+        byte[] body = readBundleBytes(relativePath);
+        if (body == null) return null;
 
         String mime = mimeType(relativePath);
         boolean textual = mime.startsWith("text/")
@@ -314,7 +314,7 @@ public final class FrontendAssetStore {
             200,
             "OK",
             headers,
-            stream
+            new ByteArrayInputStream(body)
         );
     }
 

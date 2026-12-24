@@ -4,7 +4,13 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Build;
 import android.util.Log;
+import android.webkit.ServiceWorkerController;
+import android.webkit.WebSettings;
+import android.webkit.WebStorage;
+import android.webkit.WebView;
+import android.webkit.WebViewDatabase;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -236,6 +242,7 @@ public final class FrontendUpdater {
                 .putString(FrontendAssetStore.KEY_ACTIVE_DIR, finalDir.getAbsolutePath())
                 .putString(FrontendAssetStore.KEY_ACTIVE_VERSION, release.version)
                 .apply();
+            clearWebViewCaches();
             cleanupOldBundles(root, finalDir);
             return true;
         } catch (Exception e) {
@@ -245,6 +252,35 @@ public final class FrontendUpdater {
         } finally {
             //noinspection ResultOfMethodCallIgnored
             zipFile.delete();
+        }
+    }
+
+    private void clearWebViewCaches() {
+        try {
+            WebStorage.getInstance().deleteAllData();
+            WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ServiceWorkerController.getInstance().getServiceWorkerWebSettings()
+                    .setCacheMode(WebSettings.LOAD_NO_CACHE);
+            }
+            // 清掉 Service Worker／HTTP cache，但保留 cookie，避免 OTA 後順便登出。
+            // 必須在 WebView 程序尚未啟動時刪；若 OTA 背景檢查時 WebView 已跑著，
+            // 下一次啟動再補清一次（見 MainActivity）。
+            deleteRecursively(new File(context.getApplicationInfo().dataDir, "app_webview/Default/Service Worker"));
+            deleteRecursively(new File(context.getApplicationInfo().dataDir, "app_webview/Default/Cache"));
+            deleteRecursively(new File(context.getCacheDir(), "WebView"));
+        } catch (Exception e) {
+            Log.w(TAG, "清除 WebView 快取失敗", e);
+        }
+    }
+
+    static void clearWebViewCachesOnLaunch(Context context) {
+        try {
+            deleteRecursively(new File(context.getApplicationInfo().dataDir, "app_webview/Default/Service Worker"));
+            deleteRecursively(new File(context.getApplicationInfo().dataDir, "app_webview/Default/Cache"));
+            deleteRecursively(new File(context.getCacheDir(), "WebView"));
+        } catch (Exception e) {
+            Log.w(TAG, "啟動時清除 WebView 快取失敗", e);
         }
     }
 

@@ -5,6 +5,11 @@ import android.app.NotificationManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
+import android.webkit.WebSettings;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -23,6 +28,18 @@ public class MainActivity extends BridgeActivity {
         bridge.setWebViewClient(new FrontendWebViewClient(bridge, frontendStore));
         WebView webView = bridge.getWebView();
         if (webView != null && bridge.getAppUrl() != null) {
+            // 前台 OTA 直接由 FrontendAssetStore 提供本機 HTML/JS/CSS；網站的
+            // Service Worker 會把舊版頁面與資源快在 WebView 裡，讓更新後仍載入
+            // 舊版殼（甚至 CSP 與新版 shell 不一致）。交集所有請求，一律不讓 SW 接管。
+            ServiceWorkerController controller = ServiceWorkerController.getInstance();
+            controller.setServiceWorkerClient(new ServiceWorkerClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                    return null;
+                }
+            });
+            WebSettings settings = webView.getSettings();
+            settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
             webView.stopLoading();
             webView.loadUrl(bridge.getAppUrl());
         }
@@ -39,6 +56,9 @@ public class MainActivity extends BridgeActivity {
         if (frontendStore == null) {
             frontendStore = new FrontendAssetStore(this);
         }
+        // OTA 更新可能是背景檢查時寫入 prefs 的；那時 WebView 已在跑，刪不掉
+        // Service Worker 快取。冷啟動時 WebView 尚未初始化，補清一次最可靠。
+        FrontendUpdater.clearWebViewCachesOnLaunch(this);
         frontendUpdater = new FrontendUpdater(this, frontendStore);
         frontendUpdater.checkOnce();
     }
