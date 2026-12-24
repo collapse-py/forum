@@ -3,6 +3,7 @@
 回應格式一律 JSON，錯誤以非 2xx 狀態碼回傳。各端點的語意細節與取捨見 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
 
 - [基礎](#基礎)
+- [API 應用層加密](#api-應用層加密)
 - [論壇](#論壇)
 - [收藏](#收藏)
 - [貼文附圖與頭像的替換](#貼文附圖與頭像的替換)
@@ -24,6 +25,54 @@
 
 ---
 
+## API 應用層加密
+
+在 TLS 之外再疊一層應用層加密（ECDH P-256 + HKDF-SHA256 + AES-256-GCM）。
+後端由 `API_ENCRYPTION_MODE` 控制：
+
+| 模式 | 行為 |
+| --- | --- |
+| `optional`（預設） | 同時接受明文與加密請求；帶加密標頭的請求回加密 JSON |
+| `required` | `/api/*`（豁免路徑除外）未帶加密標頭回 **426** `API encryption required` |
+| `off` | 停用中介層，握手端點回 404 |
+
+豁免路徑（不加密）：`/api/crypto/handshake`、`/api/forum/image-tokens/release`、
+`/api/forum/notifications/ws`、`/api/admin/export/*`。multipart 上傳
+（`POST /api/forum/images`）只加密標頭與回應，請求 body 維持明文。
+
+### 握手
+
+`GET /api/crypto/handshake` 回：
+
+```json
+{"protocol":"v1","algorithm":"ECDH-P256+HKDF-SHA256+AES-256-GCM","keyId":"…","publicKey":"<base64url 65 bytes>"}
+```
+
+### 請求標頭
+
+| 標頭 | 值 |
+| --- | --- |
+| `X-Forum-Encrypted` | `v1` |
+| `X-Forum-Key-Id` | 握手回傳的 `keyId`；金鑰輪替後舊值回 **409** `X-Forum-Crypto-Error: unknown-key` |
+| `X-Forum-Client-Key` | 每次請求臨時產生的 ECDH P-256 公鑰（base64url，65 bytes） |
+| `X-Forum-Nonce` | 12 bytes 隨機 client nonce（base64url）；重播回 **409** `replay` |
+| `X-Forum-Encrypted-Body` | body 為 AES-256-GCM 密文時設 `1` |
+
+金鑰派生：`salt = SHA-256(clientPub || serverPub)`、`info = "forum-api-v1"`、
+HKDF 輸出 64 bytes，前 32 bytes 為 client→server、後 32 bytes 為 server→client。
+請求 AAD：
+`forum-api-v1|req|METHOD|path?query|keyId|clientKeyB64|clientNonceB64`。
+
+### 回應
+
+加密回應帶 `X-Forum-Encrypted: v1`、`X-Forum-Nonce`（server nonce），
+`Content-Type: application/octet-stream`。回應 AAD：
+`forum-api-v1|resp|METHOD|path?query|keyId|clientNonceB64|serverNonceB64|status`。
+前端 `frontend/src/api/crypto.ts` 的 `encryptedFetch` 已封裝握手快取、
+nonce、AAD、金鑰輪替重試與明文退回（非 HTTPS 環境沒有 `crypto.subtle` 時）。
+
+---
+
 ## 論壇
 
 讀取匿名可達；寫入需要登入並受限流。分頁型 GET 另受**讀取額度**（預設 60 次／分鐘，
@@ -36,7 +85,7 @@
 | --- | --- | --- |
 | GET | `/api/forum/posts?offset=&limit=` | 貼文列表（吃讀取額度）；可加 `&category=<slug>` 只看某一區（未知 slug 回 404） |
 | GET | `/api/forum/categories` | 分類清單（含每一區的貼文數；吃讀取額度；公開） |
-| POST | `/api/forum/posts` | 建立貼文；body 可帶 `categoryId`（0 或省略＝未分類，非 0 時該分類必須存在，否則 400） |
+| POST | `/api/forum/posts` | 建立貼文；body 可帶 `categoryId`（0 或省略＝未分類，非 0 時該分類必須存在，否則 400）與 `quotedPostId`（引用貼文；被引用者必須存在且未刪除，否則 400） |
 | GET | `/api/forum/posts/{id}` | 單篇貼文（永久連結頁；匿名可讀，找不到回 404） |
 | PUT | `/api/forum/posts/{id}` | 編輯自己的貼文：`content` 必填，`categoryId` 見[分類](#分類)，`imageUrl` 選填（省略／`null`＝不動、`""`＝移除、有值＝換圖，見 [附圖的替換](#貼文附圖與頭像的替換)） |
 | DELETE | `/api/forum/posts/{id}` | 軟刪除自己的貼文（`deleted_at` 寫入時間，資料保留） |
@@ -44,7 +93,9 @@
 | POST | `/api/forum/posts/{id}/comments` | 建立留言；body 可帶 `parentId` 回覆某一則留言 |
 | PUT / DELETE | `/api/forum/posts/{id}/comments/{cid}` | 編輯／刪除自己的留言（刪除連同它的回覆子樹；回應帶 `removed`） |
 | POST | `/api/forum/posts/{id}/like` | 按讚 |
+| POST | `/api/forum/posts/{id}/repost` | 切換轉發；回 `{reposted, count}` |
 | POST | `/api/forum/posts/{id}/bookmark` | 切換收藏（見 [收藏](#收藏)） |
+| GET | `/api/forum/trending` | 最近 7 天熱門 hashtag 前 10 名（60 秒記憶體快取；吃讀取額度） |
 | GET | `/api/forum/bookmarks` | 我收藏的貼文（需登入；吃讀取額度；單頁 25 筆，與動態相同） |
 | POST | `/api/forum/posts/{id}/report` | 檢舉貼文 |
 | POST | `/api/forum/posts/{id}/comments/{cid}/report` | 檢舉留言 |
@@ -52,6 +103,7 @@
 | POST | `/api/forum/images/delete` | 刪除自己上傳且未被引用的圖片（body `{url}`，見 [附圖的替換](#貼文附圖與頭像的替換)） |
 | POST | `/api/forum/image-tokens/release` | 釋放媒體存取權杖 |
 | GET / PUT | `/api/forum/profile` | 自己的資料（暱稱、簡介、頭像；PUT 為整份覆寫） |
+| GET | `/api/forum/profile/stats` | 自己的彙總統計（貼文、獲讚、轉發、追蹤、收藏、未讀通知；需登入；吃讀取額度） |
 | GET / POST | `/api/forum/follows` | 追蹤名單 / 切換追蹤（名單是分頁的，GET 吃讀取額度） |
 | GET | `/api/forum/following/posts` | 私密動態牆（需登入；吃讀取額度） |
 | GET | `/api/forum/my-posts` | 自己的貼文（需登入；吃讀取額度；未發過文回空清單而非 404） |
@@ -65,6 +117,11 @@
 | GET | `/api/forum/search?q=&offset=&limit=` | 全文搜尋；ES 不可用時退回 `LIKE`（吃讀取額度） |
 
 > 兩個 `public-*` 端點的參數名**不一致**（`key` vs `user`），這是現況不是筆誤。
+
+貼文回應新增 `repostCount`、`reposted` 與 `quotedPost`（被引用貼文摘要：
+`id` / `author` / `authorKey` / `authorAvatar` / `content` / `createdAt` /
+`imageUrl`，不含 email 與巢狀引用）。`GET /api/forum/trending` 回
+`{"items":[{"tag":"…","count":3}]}`。
 
 ### 分類
 
@@ -188,6 +245,33 @@
 - 讀取端點一共有四個讀者：`/forum/profile`（編輯自己的頭像）、`/forum/others-profile`（看別人的）、`/forum/following`（追蹤清單），以及 `/forum/new` 的 composer 那一顆「我」。因此 `GET /api/forum/profile` 在已登入的頁面上會被重複呼叫 —— 這是有意的：四個頁面各只需要自己那一份，而共用一個快取會讓「剛改了頭像」在某一頁還是舊的。
  - `PUT /api/forum/profile` **不回** `avatarUrl` —— 呼叫端送進去的值就是寫入的值，多回一份只會讓它有第二個來源。
 - 被替換或移除的舊檔，會在**不再被任何貼文或頭像引用**時一併刪除（見 [附圖的替換](#貼文附圖與頭像的替換)）。
+
+### 個人統計
+
+`GET /api/forum/profile/stats` 只回目前登入者自己的彙總數字，供 `/forum/profile` 的
+Hero 統計列、完整度側欄與分頁計數使用。它與 `/api/forum/profile` 分開：統計要掃多張表，
+分開後統計失敗不會讓暱稱、簡介與頭像一起消失，呼叫端也能單獨重試。
+
+```json
+{
+  "authorKey": "目前的公開識別碼（HMAC 或未設秘密時的 SHA-256）",
+  "joinedAt": "2026-01-02T03:04:05Z",
+  "postsCount": 4,
+  "likesReceived": 10,
+  "repostsReceived": 2,
+  "followingCount": 3,
+  "followersCount": 5,
+  "bookmarksCount": 7,
+  "unreadNotifications": 1
+}
+```
+
+- 所有計數都只算**還活著**的貼文（`deleted_at IS NULL`）；`likesReceived` 與
+  `repostsReceived` 是自己貼文收到的按讚／轉發總數，`bookmarksCount` 是自己收藏的貼文數。
+- `followersCount` 只在這個「自己的」端點出現；公開個人頁仍不提供追蹤關係數字。
+- `joinedAt` 來自 `forum_users.created_at`，沒有對應帳號列時省略。
+- 這條端點掛在 `requireLogin` 之後，未登入時與其他私有端點一樣會被導向登入頁；
+  回應不含任何其他人的 email。
 
 ## 收藏
 

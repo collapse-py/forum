@@ -37,7 +37,7 @@ import type { ForumPost } from '../types';
 import { PostCard } from './PostCard';
 import { BottomNav, ForumNav, ForumShell, InstallHint, useAuth, usePwaInstall } from './shell';
 import { useComments } from './useComments';
-import { updateForumPost, useFeed, toggleLike, toggleBookmark, type PostImageChange } from './useFeed';
+import { updateForumPost, useFeed, toggleLike, toggleBookmark, toggleRepost, type PostImageChange } from './useFeed';
 import { useFollow } from './useFollow';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 import { useReport } from './useReport';
@@ -173,6 +173,22 @@ export function BookmarksPage() {
     [patchPost, removePost, setFail, setOk],
   );
 
+  const handleRepost = useCallback(
+    async (post: ForumPost) => {
+      try {
+        const result = await toggleRepost(post.id);
+        patchPost(post.id, { reposted: result.reposted, repostCount: result.count });
+      } catch (error) {
+        if (error instanceof LoginRequiredError) {
+          goToLogin();
+          return;
+        }
+        setFail(errorText(error, msg('error.fallbackRepost')));
+      }
+    },
+    [patchPost, setFail],
+  );
+
   /*
    * 編輯自己的貼文之後就地換掉列表裡的那一份（理由與 FeedPage 的 handleUpdate
    * 相同：重新載入整頁會把捲動位置打回頂端）。收藏清單裡也可能是自己的舊文 ——
@@ -231,6 +247,7 @@ export function BookmarksPage() {
       follow={follow}
       onLike={handleLike}
       onBookmark={handleBookmark}
+      onRepost={handleRepost}
       onDelete={handleDelete}
       onUpdate={handleUpdate}
       onRequireLogin={goToLogin}

@@ -1,0 +1,69 @@
+# 前台檔案 Release。
+#
+# 推送 frontend-v* 標籤時建置 frontend/dist，打包成 frontend-dist.zip 並掛到
+# 同一個 GitHub Release。Android App 內的 FrontendUpdater 只會在有新版本時
+# 下載這個壓縮檔，更新 HTML/JS/CSS，不需要重新發佈 APK。
+#
+# 版本規則：
+#   - frontend/package.json 的 version 必須等於標籤去掉開頭的 frontend-v
+#     （例如 frontend-v1.2.0 ↔ 1.2.0），流程會檢查。
+#   - 建置時 Vite 會把版本寫進 dist/frontend-version.json，App 用它判斷是否
+#     需要下載；版本不符的壓縮檔會被 App 拒絕。
+
+name: Frontend Release
+
+on:
+  push:
+    tags:
+      - 'frontend-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  frontend-release:
+    name: frontend (dist zip release)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安裝前端相依
+        run: npm ci
+
+      - name: 檢查標籤與 package.json 版本
+        run: |
+          set -euo pipefail
+          pkg_version="$(node -p "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#frontend-v}"
+          if [ "$pkg_version" != "$tag_version" ]; then
+            echo "::error::標籤 $GITHUB_REF_NAME 與 package.json 版本 $pkg_version 不一致"
+            exit 1
+          fi
+
+      - name: 建置前端
+        run: npm run build
+
+      - name: 打包前台檔案
+        run: |
+          set -euo pipefail
+          cd dist
+          zip -r "$RUNNER_TEMP/frontend-dist.zip" .
+
+      - name: 建立 GitHub Release 並上傳前台壓縮檔
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#frontend-v}"
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/frontend-dist.zip" \
+            --title "Frontend v${tag_version}" \
+            --generate-notes

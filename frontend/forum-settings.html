@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#ffffff" />
+    <!--
+      站名佔位符由後端在送出時換成設定檔的值（backend/forum/httpapi/site.go，
+      對應 FORUM_NAME / FORUM_SHORT_NAME）。前端 src/site.ts 在模組層讀下面這
+      兩個 meta 標記，因此第一次繪製就是正確站名，不會先畫出預設值再換掉。
+      佔位符必須留在樣式區塊之外：各頁的內嵌樣式是被 CSP 以 SHA-256 授權的，
+      區塊內容只要一個位元組不同，整頁就會沒有版面。這段註解因此刻意不寫出
+      樣式標籤本身 —— 雜湊是純文字掃描，註解裡出現標籤字面量會被當成開標籤。
+    -->
+    <meta name="forum-name" content="{{FORUM_NAME}}" />
+    <meta name="forum-short-name" content="{{FORUM_SHORT_NAME}}" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>設定｜{{FORUM_NAME}}</title>
+    <link rel="alternate" type="application/rss+xml" title="{{FORUM_NAME}}" href="/feed.xml" />
+    <link rel="stylesheet" href="/style.css?v=202610241200" />
+    <link rel="manifest" href="/forum-manifest.json?v=202609190349" />
+    <link rel="icon" href="/asset/logo.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/asset/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <style>
+      /*
+       * 設定（/forum/settings）樣式
+       *
+       * 版面參考 Threads 的設定清單：帳號摘要 + 分組列 + 底部登出。共用層在
+       * /style.css（公開頁殼層、.forum-main、.login-link、深色色票）；這一頁
+       * 只放自己的列、分段控制與動效。
+       *
+       * 動效沿用 transitions.dev：
+       *   - Texts reveal：帳號摘要與各分組以 40ms stagger 上浮、去模糊。
+       *   - Learn more hover：列尾箭頭在 hover 時右移並加深。
+       *   - Notification badge：未讀數字以彈跳進場。
+       *   - Skeleton：載入骨架脈動。
+       * 全部包在 prefers-reduced-motion 的停用規則裡。
+       */
+      html:root {
+        --bg: #fff;
+        --line: #e7e7e7;
+        --text: #101010;
+        --muted: #6b7280;
+        --accent: #111;
+        --profile-surface: #ffffff;
+        --profile-surface-soft: #f7f7f8;
+        --profile-border: #e6e8ec;
+        --profile-chip: #eff0f3;
+        --profile-danger: #c62828;
+        --settings-link: #1d7ff0;
+
+        --duration-stagger: 40ms;
+        --duration-quick: 150ms;
+        --duration-fast: 250ms;
+        --duration-slow: 400ms;
+        --duration-very-slow: 500ms;
+        --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+        --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+        --blur-small: 2px;
+        --blur-medium: 3px;
+        --distance-base: 8px;
+        --distance-medium: 12px;
+        --settings-hover-shift: 3px;
+        --settings-hover-in: var(--duration-quick);
+        --settings-hover-out: 200ms;
+        --settings-hover-ease: var(--ease-smooth-out);
+        --settings-badge-pop-dur: var(--duration-very-slow);
+        --settings-badge-blur: var(--blur-small);
+        --settings-badge-pop-ease: var(--ease-bounce);
+      }
+
+      html[data-theme='dark']:root {
+        --settings-link: #7aa7ff;
+      }
+
+      html[data-theme='dark'] .settings-row:hover,
+      html[data-theme='dark'] .settings-logout:hover:not(:disabled) {
+        background: #151b24;
+      }
+
+      html[data-theme='dark'] .settings-segmented__item.is-active {
+        background: #2a3342;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+      }
+
+      html,
+      body {
+        min-height: 100%;
+      }
+
+      body {
+        color: var(--text);
+        background: var(--bg);
+        font-family: Inter, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      }
+
+      .settings-page.settings-main {
+        width: min(680px, 100%);
+        padding: 0 0 112px;
+      }
+
+      /* --- 頁首 ------------------------------------------------------------- */
+      .settings-header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 56px;
+        padding: 0 8px;
+      }
+
+      .settings-back {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        color: var(--text);
+        text-decoration: none;
+        transition:
+          background-color var(--duration-quick) var(--ease-smooth-out),
+          transform var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .settings-back .forum-glyph {
+        width: 24px;
+        height: 24px;
+      }
+
+      .settings-back:hover {
+        background: var(--profile-chip);
+      }
+
+      .settings-back:active {
+        transform: scale(0.94);
+      }
+
+      [dir="rtl"] .settings-back .forum-glyph {
+        transform: scaleX(-1);
+      }
+
+      .settings-header h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .settings-back:focus-visible,
+      .settings-row:focus-visible,
+      .settings-segmented__item:focus-visible,
+      .settings-select:focus-visible,
+      .settings-logout:focus-visible,
+      .settings-retry:focus-visible {
+        outline: 2px solid var(--text);
+        outline-offset: 2px;
+      }
+
+      /* --- 帳號摘要 --------------------------------------------------------- */
+      .settings-account {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 10px 16px 20px;
+        border-bottom: 1px solid var(--profile-border);
+      }
+
+      .settings-account__avatar {
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        width: 64px;
+        height: 64px;
+        overflow: hidden;
+        border-radius: 50%;
+        color: #fff;
+        background: #242424;
+        font-size: 24px;
+        font-weight: 800;
+      }
+
+      .settings-account__body {
+        min-width: 0;
+      }
+
+      .settings-account__body h2 {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 700;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+
+      .settings-account__bio {
+        display: -webkit-box;
+        margin: 4px 0 0;
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 13.5px;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
+
+      .settings-account__meta {
+        margin: 4px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      /* --- 分組與列 --------------------------------------------------------- */
+      .settings-section {
+        padding-top: 4px;
+      }
+
+      .settings-section__title {
+        margin: 16px 0 4px;
+        padding: 0 16px;
+        color: var(--muted);
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+      }
+
+      .settings-list {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .settings-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-height: 54px;
+        padding: 10px 16px;
+        border: 0;
+        color: var(--text);
+        background: transparent;
+        font: inherit;
+        font-size: 15px;
+        text-decoration: none;
+        cursor: pointer;
+        transition: background-color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .settings-row:hover {
+        background: var(--profile-surface-soft);
+      }
+
+      .settings-row__icon {
+        display: inline-flex;
+        flex: 0 0 26px;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        color: var(--text);
+      }
+
+      .settings-row__icon .forum-glyph {
+        width: 24px;
+        height: 24px;
+      }
+
+      .settings-row__label {
+        flex: 1;
+        min-width: 0;
+        font-size: 15px;
+        line-height: 1.35;
+      }
+
+      .settings-row__chevron {
+        flex: 0 0 auto;
+        width: 18px;
+        height: 18px;
+        color: var(--muted);
+        transform: translateX(0);
+        transition:
+          transform var(--settings-hover-out) var(--settings-hover-ease),
+          color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .settings-row:hover .settings-row__chevron {
+        color: var(--text);
+        transform: translateX(var(--settings-hover-shift));
+        transition-duration: var(--settings-hover-in);
+      }
+
+      [dir="rtl"] .settings-row__chevron {
+        transform: scaleX(-1) translateX(0);
+      }
+
+      [dir="rtl"] .settings-row:hover .settings-row__chevron {
+        transform: scaleX(-1) translateX(var(--settings-hover-shift));
+      }
+
+      .settings-row__badge {
+        flex: 0 0 auto;
+        min-width: 20px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        color: var(--bg);
+        background: var(--text);
+        font-size: 11.5px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        text-align: center;
+        transform-origin: center;
+        animation: settings-badge-pop var(--settings-badge-pop-dur) var(--settings-badge-pop-ease) both;
+      }
+
+      /* --- 偏好設定（主題分段控制、語言下拉） ------------------------------- */
+      .settings-panel-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 14px;
+        padding: 14px 16px;
+      }
+
+      .settings-panel-row__body {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-width: 0;
+        gap: 10px;
+      }
+
+      .settings-panel-row__body--inline {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .settings-segmented {
+        display: inline-flex;
+        align-self: flex-start;
+        padding: 3px;
+        border-radius: 12px;
+        background: var(--profile-chip);
+      }
+
+      .settings-segmented__item {
+        border: 0;
+        border-radius: 9px;
+        padding: 7px 12px;
+        color: var(--muted);
+        background: transparent;
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+        transition:
+          background-color var(--duration-quick) var(--ease-smooth-out),
+          color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .settings-segmented__item:hover {
+        color: var(--text);
+      }
+
+      .settings-segmented__item.is-active {
+        color: var(--text);
+        background: var(--bg);
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+      }
+
+      .settings-select {
+        max-width: 220px;
+        min-height: 36px;
+        border: 1px solid var(--profile-border);
+        border-radius: 10px;
+        padding: 6px 10px;
+        color: var(--text);
+        background: var(--bg);
+        font: inherit;
+        font-size: 13.5px;
+        cursor: pointer;
+      }
+
+      .settings-select:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+
+      /* --- 登出 ------------------------------------------------------------- */
+      .settings-logout-wrap {
+        margin-top: 24px;
+        padding: 10px 16px 0;
+        border-top: 1px solid var(--profile-border);
+      }
+
+      .settings-logout {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 50px;
+        border: 0;
+        border-radius: 12px;
+        color: var(--settings-link);
+        background: transparent;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .settings-logout:hover:not(:disabled) {
+        background: var(--profile-surface-soft);
+      }
+
+      .settings-logout:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+
+      .settings-logout .forum-glyph {
+        width: 20px;
+        height: 20px;
+      }
+
+      /* --- 空狀態與載入骨架 ------------------------------------------------- */
+      .settings-empty {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 32px 16px;
+      }
+
+      .settings-empty h2 {
+        margin: 0;
+        font-size: 20px;
+        letter-spacing: -0.02em;
+      }
+
+      .settings-empty p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.6;
+      }
+
+      .settings-retry {
+        border: 1px solid var(--profile-border);
+        border-radius: 999px;
+        padding: 8px 16px;
+        color: var(--text);
+        background: transparent;
+        font: inherit;
+        font-size: 13.5px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .settings-retry:hover {
+        border-color: var(--text);
+      }
+
+      .settings-skeleton {
+        display: grid;
+        gap: 12px;
+        padding: 16px;
+      }
+
+      .settings-skeleton span {
+        border-radius: 12px;
+        background: var(--profile-chip);
+        animation: settings-skel-pulse 1.4s ease-in-out infinite;
+      }
+
+      .settings-skeleton__account {
+        height: 76px;
+        border-radius: 16px !important;
+      }
+
+      .settings-skeleton__title {
+        width: 24%;
+        height: 12px;
+        margin-top: 8px;
+        border-radius: 999px !important;
+      }
+
+      .settings-skeleton__row {
+        height: 48px;
+      }
+
+      @keyframes settings-skel-pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.55;
+        }
+      }
+
+      /* --- 進場動效（Texts reveal） ----------------------------------------- */
+      .settings-account,
+      .settings-section,
+      .settings-logout-wrap {
+        animation: settings-rise var(--duration-slow) var(--ease-smooth-out) both;
+      }
+
+      .settings-section:nth-of-type(2) {
+        animation-delay: var(--duration-stagger);
+      }
+
+      .settings-section:nth-of-type(3) {
+        animation-delay: calc(var(--duration-stagger) * 2);
+      }
+
+      .settings-section:nth-of-type(4) {
+        animation-delay: calc(var(--duration-stagger) * 3);
+      }
+
+      .settings-logout-wrap {
+        animation-delay: calc(var(--duration-stagger) * 4);
+      }
+
+      @keyframes settings-rise {
+        from {
+          opacity: 0;
+          transform: translateY(var(--distance-medium));
+          filter: blur(var(--blur-medium));
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+          filter: blur(0);
+        }
+      }
+
+      @keyframes settings-badge-pop {
+        from {
+          opacity: 0;
+          transform: translateY(var(--distance-base)) scale(0.4);
+          filter: blur(var(--settings-badge-blur));
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+          filter: blur(0);
+        }
+      }
+
+      /* --- 響應式 ----------------------------------------------------------- */
+      @media (max-width: 640px) {
+        .settings-page.settings-main {
+          padding-bottom: 100px;
+        }
+
+        .settings-header {
+          min-height: 52px;
+          padding: 0 4px;
+        }
+
+        .settings-account {
+          padding: 8px 12px 16px;
+        }
+
+        .settings-account__avatar {
+          width: 56px;
+          height: 56px;
+          font-size: 21px;
+        }
+
+        .settings-section__title {
+          padding: 0 12px;
+        }
+
+        .settings-row {
+          padding: 10px 12px;
+        }
+
+        .settings-panel-row {
+          padding: 12px;
+        }
+
+        .settings-panel-row__body--inline {
+          flex-wrap: wrap;
+        }
+
+        .settings-select {
+          max-width: 100%;
+        }
+
+        .settings-logout-wrap {
+          padding: 10px 12px 0;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .settings-skeleton span,
+        .settings-account,
+        .settings-section,
+        .settings-logout-wrap,
+        .settings-row__badge {
+          animation: none !important;
+        }
+
+        .settings-back,
+        .settings-row,
+        .settings-row__chevron,
+        .settings-segmented__item,
+        .settings-logout,
+        .settings-retry {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 見 forum.html：整頁由 src/entries/forum-settings.tsx 掛載。 -->
+    <div id="root"></div>
+    <script type="module" src="/src/entries/forum-settings.tsx"></script>
+  </body>
+</html>

@@ -351,6 +351,7 @@ func (p *Pruner) deletePosts(ctx context.Context, posts []expiredPost, cutoff ti
 		`DELETE FROM forum_post_comments WHERE post_id IN (` + placeholders + `)`,
 		`DELETE FROM forum_post_likes WHERE post_id IN (` + placeholders + `)`,
 		`DELETE FROM forum_post_bookmarks WHERE post_id IN (` + placeholders + `)`,
+		`DELETE FROM forum_post_reposts WHERE post_id IN (` + placeholders + `)`,
 		`DELETE FROM forum_reports WHERE target_type = 'post' AND target_id IN (` + placeholders + `)`,
 		`DELETE FROM forum_posts WHERE id IN (` + placeholders + `)`,
 	} {

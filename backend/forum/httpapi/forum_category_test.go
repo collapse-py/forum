@@ -95,10 +95,10 @@ func TestCovForumPostsFilterByCategoryUsesID(t *testing.T) {
 	covWantStatus(t, recorder, http.StatusOK)
 
 	args := h.argsFor("LIMIT ? OFFSET ?")
-	if len(args) < 3 {
-		t.Fatalf("列表查詢的參數 = %v，want 至少 3 個（viewer ×2 + 分類 id）", args)
+	if len(args) < 4 {
+		t.Fatalf("列表查詢的參數 = %v，want 至少 4 個（viewer ×3 + 分類 id）", args)
 	}
-	if got := args[2]; got != int64(7) {
+	if got := args[3]; got != int64(7) {
 		t.Errorf("分類條件參數 = %v, want 7（分類的 id，而不是 slug）", got)
 	}
 }
@@ -243,7 +243,7 @@ func TestForumCategorySlugValid(t *testing.T) {
 		{"tech-talk-2", true},
 		{"a", true},
 		{"", false},
-		{"Tech", false},   // 大寫：寫入時會被轉小寫，但不接受直接寫入
+		{"Tech", false}, // 大寫：寫入時會被轉小寫，但不接受直接寫入
 		{"tech talk", false},
 		{"tech_talk", false},
 		{"tech/talk", false},

@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -109,6 +110,19 @@ type Server struct {
 	// 它是「這個 Server 有沒有推播能力」的唯一事實來源，所有送出與註冊路徑都對
 	// nil 安全（見 forum_push_handlers.go 的 sendForumPushToDevices）。
 	pushSender *push.Sender
+	// trendingMu 保護首頁熱門標籤的短期快取（見 forum_trending.go）。
+	// 以零值即可使用，因此測試以 struct literal 構造 Server 時不必初始化。
+	trendingMu    sync.Mutex
+	trendingCache []forumTrendingTag
+	trendingAt    time.Time
+	// sitemapMu 保護 /sitemap.xml 的短期快取，避免爬蟲每次請求都查資料庫。
+	sitemapMu    sync.Mutex
+	sitemapCache []byte
+	sitemapAt    time.Time
+	// API 應用層加密狀態（見 apicrypto.go）。apiCryptoOnce 讓 Handler() 在
+	// 測試以 struct literal 構造 Server 時也能延遲初始化金鑰。
+	apiCryptoOnce sync.Once
+	apiCrypto     *apiCrypto
 }
 
 // NewServer 以依賴注入的方式組裝 Server。cfg、db、sessions、redisClient 都由
@@ -663,6 +677,7 @@ func (s *Server) Handler() http.Handler {
 		                                 （單篇／編輯／刪除本人貼文，以及尾綴分派：
 		                                  /comments、/comments/{cid}、/like、/bookmark、/report）
 		  /api/forum/profile              requireLogin → rateLimit(write) → handleForumProfile
+		  /api/forum/profile/stats        requireLogin → rateLimitRead(read) → handleForumProfileStats（自己的彙總數字）
 		  /api/forum/follows              requireLogin → rateLimitRead(read) → rateLimit(write) → handleForumFollows
 		                                 （GET 回追蹤清單、POST 切換追蹤。GET 走 read 額度：
 		                                  它是分頁清單，捲動它不該燒掉寫入配額）
@@ -732,6 +747,9 @@ func (s *Server) Handler() http.Handler {
 	// 來源網域不在 TrustedOrigins 就會被擋下。
 	mux.HandleFunc("/api/logout", s.requireTrustedOrigin(s.handleLogout))
 	mux.HandleFunc("/api/check", s.handleCheck)
+	// API 加密握手：公開、唯讀，回傳伺服器臨時 ECDH 公鑰與 keyId。
+	// 它本身不加密（否則前端無法取得公鑰），但仍吃 read 額度。
+	mux.HandleFunc("/api/crypto/handshake", s.rateLimitRead(s.readRateLimiter, s.handleCryptoHandshake))
 
 	// 依金鑰讀取某人的公開貼文列表。刻意保持公開（不需要登入），但掛 read 額度：
 	// 它是分頁端點，「一頁一頁把某人全部貼文拉完」的成本與把整份全站動態拉完
@@ -776,6 +794,10 @@ func (s *Server) Handler() http.Handler {
 	// 失控的腳本可以藉此反覆寫入 MySQL，不該沒有上限。
 	mux.HandleFunc("/api/forum/profile", s.requireLogin(
 		s.rateLimit(s.writeRateLimiter, s.handleForumProfile)))
+	// 個人頁的彙總統計。只讀、只回自己的數字，因此吃 read 額度而不是寫入額度；
+	// 它與 /api/forum/profile 分開，讓統計失敗時個人資料仍能正常顯示。
+	mux.HandleFunc("/api/forum/profile/stats", s.requireLogin(
+		s.rateLimitRead(s.readRateLimiter, s.handleForumProfileStats)))
 	// 追蹤：GET 回自己的追蹤清單，POST 切換追蹤／取消追蹤。
 	// 掛 write 額度的理由與按讚相同（它就是一次資料庫開關）。GET 改吃 read
 	// 額度（舊版放行 GET，因此讀取清單完全不限）：清單是分頁的，惡意輪詢它
@@ -846,6 +868,8 @@ func (s *Server) Handler() http.Handler {
 	// 沒有掛 requireLoginForWrite 是因為它只有 GET 一種方法需要；把唯讀端點
 	// 綁到「依方法決定是否驗證」的中介層只會多一層間接。
 	mux.HandleFunc("/api/forum/search", s.rateLimitRead(s.readRateLimiter, s.handleForumSearch))
+	// 熱門標籤：公開唯讀，掛 read 額度。結果在 handler 內快取 60 秒。
+	mux.HandleFunc("/api/forum/trending", s.rateLimitRead(s.readRateLimiter, s.handleForumTrending))
 
 	// 後台路由一律不掛 requireLogin：管理員與停權檢查的順序在不同 handler
 	// 間並不一致，交由 requireAdminForum 單點把關較不易漏掉。
@@ -922,6 +946,10 @@ func (s *Server) Handler() http.Handler {
 	// 閱讀器訂閱。掛在根目錄也讓「探索連結」的相對網址單純（各頁 <head> 的
 	// rel="alternate" 直接指向 /feed.xml）。
 	mux.HandleFunc("/feed.xml", s.handleForumRSS)
+	// 搜尋引擎探索端點。放在根目錄的理由與 /feed.xml 相同：/forum/ 子樹
+	// 掛了 requireLogin，爬蟲未登入時會拿不到。
+	mux.HandleFunc("/robots.txt", s.handleForumRobots)
+	mux.HandleFunc("/sitemap.xml", s.handleForumSitemap)
 
 	// 下列 /forum/* 靜態路由都同時註冊「不帶尾斜線」與「帶尾斜線」兩個樣式，
 	// 並在 handler 內手動比對 r.URL.Path。這是 Go 1.22+ ServeMux 語意的必然結果：
@@ -1031,6 +1059,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/forum/others-profile", s.handleForumPage(frontendDir))
 	mux.HandleFunc("/forum/others-profile/", s.handleForumPage(frontendDir))
 	/*
+	 * 搜尋頁（/forum/search）。公開唯讀：搜尋端點 /api/forum/search 本身
+	 * 就是公開的，頁面沒有理由要求登入；分享出去的搜尋連結才打得開。
+	 * 尾斜線與不帶都註冊，理由與 /forum/post 相同：前者是子樹比對，
+	 * 實際路徑驗證在 handleForumPage 的 switch。
+	 */
+	mux.HandleFunc("/forum/search", s.handleForumPage(frontendDir))
+	mux.HandleFunc("/forum/search/", s.handleForumPage(frontendDir))
+	/*
 	 * 永久連結頁（/forum/post/{id}）。刻意公開，且刻意**不**依賴下面那條
 	 * 掛 requireLogin 的 /forum/ 子樹 —— 那是這一頁存在的理由：它是一個
 	 * 分享出去的連結，而分享連結的人不會先跟收連結的人說「請先登入」。
@@ -1093,7 +1129,11 @@ func (s *Server) Handler() http.Handler {
 	//     再寫一份只為取得狀態碼的包裝（見 monitoring.go 的說明）。
 	//   - 在 mux 外側 → 每個請求（含靜態資產與 404）都會被計入，且計到的
 	//     狀態碼是「mux 最終寫出的那一個」，包含 catch-all 靜態檔的結果。
-	observed := s.metricsMiddleware(mux)
+	// API 應用層加密包在 mux 外側、metrics 內側：metrics 看到的仍是解密後的
+	// 正常請求與回應狀態；靜態頁面與非 /api/* 路徑由中介層直接放行。
+	apiHandled := s.apiCryptoMiddleware(mux)
+	compressed := gzipMiddleware(apiHandled)
+	observed := s.metricsMiddleware(compressed)
 	// 來源位址的解析注入 logger：全站（限流、封鎖、監控、稽核、access log）
 	// 從此共用同一個 TRUSTED_PROXY_CIDRS 信任模型，同一個請求不會再因為
 	// 「哪一條程式碼問它來自哪裡」而得到兩個不同的答案。nil 會讓 logger 退回

@@ -50,20 +50,20 @@ func covSearchBatchDoUntrusted(h *covHarness, handler http.HandlerFunc, method, 
 // covSearchBatchPostColumns 是 forumPostProjection 的欄位順序。
 func covSearchBatchPostColumns() []string {
 	return []string{
-		"fp.id", "fp.author_email", "author_avatar", "fp.content", "fp.created_at",
+		"fp.id", "fp.author_email", "author_avatar", "author_nickname", "fp.content", "fp.created_at",
 		"fp.image_url", "fp.pinned", "fp.updated_at", "like_count", "comment_count",
 		"liked_by_me", "bookmarked_by_me",
-		"category_id", "category_slug", "category_name",
+		"repost_count", "reposted_by_me", "category_id", "category_slug", "category_name", "quoted_post_id",
 	}
 }
 
 // covSearchBatchPostRow 造一列可被 scanForumPostRow 讀取的貼文。
 func covSearchBatchPostRow(id int64) []driverValue {
 	return []driverValue{
-		id, "author@example.com", nil, "貼文內容",
+		id, "author@example.com", nil, nil, "貼文內容",
 		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		"photo.png", int64(0), nil, int64(2), int64(3), int64(1), int64(0),
-		int64(0), nil, nil,
+		int64(0), int64(0), int64(0), nil, nil, int64(0),
 	}
 }
 
@@ -143,11 +143,11 @@ func TestCovSearchBatchForumSearchMySQLFallback(t *testing.T) {
 			[]string{"total"}, []driverValue{int64(1)})
 		h.rows("SELECT id FROM forum_posts WHERE deleted_at IS NULL AND content LIKE",
 			[]string{"id"}, []driverValue{int64(7)})
-		h.rows("fp.id IN (", covSearchBatchPostColumns(), covSearchBatchPostRow(7))
-		h.rows("SELECT nickname FROM forum_profiles WHERE author_email",
-			[]string{"nickname"}, []driverValue{"Alice"})
+		row := covSearchBatchPostRow(7)
+		row[3] = "Alice"
+		h.rows("fp.id IN (", covSearchBatchPostColumns(), row)
 		h.rows("FROM forum_user_tag_assignments a",
-			[]string{"name"}, []driverValue{"vip"})
+			[]string{"user_email", "name"}, []driverValue{"author@example.com", "vip"})
 
 		recorder := h.do(h.srv.handleForumSearch, http.MethodGet,
 			"/api/forum/search?q=hello&offset=2&limit=5", "", "viewer@example.com", false)

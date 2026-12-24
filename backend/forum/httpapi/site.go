@@ -7,10 +7,17 @@
   送出這些檔案時把佔位符換成設定值 —— 伺服器是唯一同時看得到「設定檔」與
   「前端資產」的地方。
 
-三個佔位符
+站名與網址佔位符
   {{FORUM_NAME}}         完整站名（FORUM_NAME）
   {{FORUM_SHORT_NAME}}   標誌短名（FORUM_SHORT_NAME，留空時沿用完整站名）
   {{FORUM_DESCRIPTION}}  manifest 說明（FORUM_DESCRIPTION，留空時沿用完整站名）
+  {{FORUM_URL}}          對外根網址（PUBLIC_BASE_URL，去掉尾斜線）
+  {{CANONICAL_URL}}      目前頁面的 canonical 網址（由請求路徑決定）
+
+JSON-LD 區塊不能使用上面的 HTML 跳脫版本，否則站名裡的引號會變成 HTML 實體而
+不是合法的 JSON 字串。因此另外提供 JSON 專用佔位符：
+  {{FORUM_NAME_JSON}}、{{FORUM_DESCRIPTION_JSON}}、{{FORUM_URL_JSON}}、
+  {{CANONICAL_URL_JSON}}
 
 為什麼走「送出前取代」而不是「前端打 API 拿站名」
   1. 第一次繪製就正確。站名是前端模組層的常數（src/site.ts 直接讀 <meta>），
@@ -38,6 +45,7 @@ import (
 	"encoding/json"
 	"html"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -46,12 +54,31 @@ import (
 )
 
 // 佔位符字面值。前端樣板（frontend/*.html 與 frontend/forum-manifest.json）
-// 寫的就是這三個字串；改動時必須同步那些檔案，否則佔位符會原樣送到瀏覽器。
+// 寫的就是這些字串；改動時必須同步那些檔案，否則佔位符會原樣送到瀏覽器。
 const (
-	placeholderName        = "{{FORUM_NAME}}"
-	placeholderShortName   = "{{FORUM_SHORT_NAME}}"
-	placeholderDescription = "{{FORUM_DESCRIPTION}}"
+	placeholderName         = "{{FORUM_NAME}}"
+	placeholderShortName    = "{{FORUM_SHORT_NAME}}"
+	placeholderDescription  = "{{FORUM_DESCRIPTION}}"
+	placeholderForumURL     = "{{FORUM_URL}}"
+	placeholderCanonicalURL = "{{CANONICAL_URL}}"
+
+	placeholderNameJSON         = "{{FORUM_NAME_JSON}}"
+	placeholderDescriptionJSON  = "{{FORUM_DESCRIPTION_JSON}}"
+	placeholderForumURLJSON     = "{{FORUM_URL_JSON}}"
+	placeholderCanonicalURLJSON = "{{CANONICAL_URL_JSON}}"
+
+	/*
+	 * canonical 的 <link href> 會被 Vite 當成資產路徑解析；佔位符不是外部 URL，
+	 * 建置時會被嘗試解析而失敗。這裡刻意寫成一個 scheme + host 的假網址，讓
+	 * Vite 的 isExternalUrl 直接略過，後端送出前再整段換成真正的 canonical。
+	 */
+	placeholderCanonicalLink = "https://example.invalid/__FORUM_CANONICAL__"
 )
+
+// baseURL 回傳設定檔的對外根網址，去掉尾斜線以便直接串接路徑。
+func (s *Server) baseURL() string {
+	return strings.TrimRight(strings.TrimSpace(s.cfg.PublicBaseURL), "/")
+}
 
 // renderHTMLTemplate 把佔位符換成設定檔的站名，並以 HTML 跳脫取代結果。
 //
@@ -63,11 +90,56 @@ const (
 // 取代是單一趟的（strings.Replacer 不會重新掃描自己剛寫入的內容），所以站名
 // 本身若剛好是 "{{FORUM_NAME}}" 也不會造成無限展開。
 func (s *Server) renderHTMLTemplate(content string) string {
+	base := s.baseURL()
 	return strings.NewReplacer(
 		placeholderName, html.EscapeString(s.cfg.ForumName),
 		placeholderShortName, html.EscapeString(s.cfg.ForumShortName),
 		placeholderDescription, html.EscapeString(s.cfg.ForumDescription),
+		placeholderForumURL, html.EscapeString(base),
+		placeholderNameJSON, jsonString(s.cfg.ForumName),
+		placeholderDescriptionJSON, jsonString(s.cfg.ForumDescription),
+		placeholderForumURLJSON, jsonString(base),
 	).Replace(content)
+}
+
+// canonicalURL 依目前請求路徑組出 canonical 網址。
+//
+// 只保留真正代表內容的查詢參數：他人公開個人頁的 user 金鑰是頁面內容的
+// 一部分，必須留在 canonical；搜尋頁的 q、追蹤來源等其餘參數一律忽略，
+// 避免同一頁內容被拆成多個 canonical。
+func (s *Server) canonicalURL(r *http.Request) string {
+	base := s.baseURL()
+	if base == "" {
+		return ""
+	}
+	path := r.URL.Path
+	if path == "" {
+		path = "/"
+	}
+	if len(path) > 1 {
+		path = strings.TrimRight(path, "/")
+	}
+	if path == "" {
+		path = "/"
+	}
+	canonical := base + path
+	if path == "/forum/others-profile" {
+		if key := strings.TrimSpace(r.URL.Query().Get("user")); len(key) == 64 {
+			canonical += "?user=" + url.QueryEscape(key)
+		}
+	}
+	return canonical
+}
+
+// renderPageHTML 在站名佔位符之外，再換上依請求決定的 canonical。
+func (s *Server) renderPageHTML(content string, r *http.Request) string {
+	body := s.renderHTMLTemplate(content)
+	canonical := s.canonicalURL(r)
+	return strings.NewReplacer(
+		placeholderCanonicalURL, html.EscapeString(canonical),
+		placeholderCanonicalURLJSON, jsonString(canonical),
+		placeholderCanonicalLink, html.EscapeString(canonical),
+	).Replace(body)
 }
 
 // renderJSONTemplate 與 renderHTMLTemplate 相同，但取代結果是 JSON 字串常量的
@@ -119,7 +191,7 @@ func (s *Server) serveHTMLFile(w http.ResponseWriter, r *http.Request, path stri
 		http.NotFound(w, r)
 		return
 	}
-	body := s.renderHTMLTemplate(string(raw))
+	body := s.renderPageHTML(string(raw), r)
 	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 	}

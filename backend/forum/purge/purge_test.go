@@ -222,6 +222,12 @@ func migrateForPurge(db *sql.DB) error {
 			created_at DATETIME NOT NULL,
 			PRIMARY KEY (post_id, author_email)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS forum_post_reposts (
+			post_id BIGINT NOT NULL,
+			author_email VARCHAR(255) NOT NULL,
+			created_at DATETIME NOT NULL,
+			PRIMARY KEY (post_id, author_email)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS forum_reports (
 			id BIGINT NOT NULL PRIMARY KEY,
 			target_type VARCHAR(20) NOT NULL,
@@ -300,6 +306,9 @@ func TestPruneMySQL(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO forum_post_bookmarks (post_id, author_email, created_at) VALUES (?, 'd@example.com', ?)`, expired, old); err != nil {
 		t.Fatalf("插入收藏失敗: %v", err)
 	}
+	if _, err := db.Exec(`INSERT INTO forum_post_reposts (post_id, author_email, created_at) VALUES (?, 'd@example.com', ?)`, expired, old); err != nil {
+		t.Fatalf("插入轉發失敗: %v", err)
+	}
 	if _, err := db.Exec(`INSERT INTO forum_reports (id, target_type, target_id, reporter_email, reason, created_at) VALUES (?, 'post', ?, 'e@example.com', '檢舉', ?)`, idgen.Next(), expired, old); err != nil {
 		t.Fatalf("插入檢舉失敗: %v", err)
 	}
@@ -353,6 +362,9 @@ func TestPruneMySQL(t *testing.T) {
 	}
 	if countRows(db, "forum_post_bookmarks") != 0 {
 		t.Fatalf("過期貼文的收藏應一併清除，實際 %d", countRows(db, "forum_post_bookmarks"))
+	}
+	if countRows(db, "forum_post_reposts") != 0 {
+		t.Fatalf("過期貼文的轉發應一併清除，實際 %d", countRows(db, "forum_post_reposts"))
 	}
 	if countRows(db, "forum_reports") != 0 {
 		t.Fatalf("指向過期貼文的檢舉應一併清除，實際 %d", countRows(db, "forum_reports"))

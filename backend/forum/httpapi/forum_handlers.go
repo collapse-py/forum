@@ -33,15 +33,16 @@ Origin 檢查在 csrf.go。
 	     /forum/following, /forum/notifications -> handleForumPage         論壇前端 SPA 殼
 
 子資源（comments / like / report）都掛在同一個 /api/forum/posts/ 註冊點上，
-    由 handleForumPostAction 依路徑後綴分派，詳見該函式說明。
-    追蹤的兩個端點在 forum_follow_handlers.go，不在本檔案。
 
-    /forum/following 沒有另註冊路由：它落在 server.go 的 /forum/ 子樹樣式上，
-    而那條路由掛了 requireLogin，因此未登入者會先被導去登入頁。
+	由 handleForumPostAction 依路徑後綴分派，詳見該函式說明。
+	追蹤的兩個端點在 forum_follow_handlers.go，不在本檔案。
 
-    /forum/post/{id}（永久連結頁）同樣落在 /forum/ 子樹，但 server.go 另外註冊了
-    一條公開的 /forum/post/ —— 它掛 requireLogin，而永久連結是給「收到連結的
-    人」看的，要求對方先登入等於讓這條連結對匿名訪客失效。
+	/forum/following 沒有另註冊路由：它落在 server.go 的 /forum/ 子樹樣式上，
+	而那條路由掛了 requireLogin，因此未登入者會先被導去登入頁。
+
+	/forum/post/{id}（永久連結頁）同樣落在 /forum/ 子樹，但 server.go 另外註冊了
+	一條公開的 /forum/post/ —— 它掛 requireLogin，而永久連結是給「收到連結的
+	人」看的，要求對方先登入等於讓這條連結對匿名訪客失效。
 
 二、資料表依賴
 
@@ -163,6 +164,9 @@ import (
 //	Category     所屬的分類（id / slug / name）。未分類時整個欄位省略，理由
 //	             同 Pinned 與 Edited：未分類是這個欄位在沒有分類功能之前的
 //	             全部內容，也是目前多數貼文的狀態。
+//	RepostCount  轉發總數，與 LikeCount 一樣由相關子查詢即時 COUNT。
+//	Reposted     「目前這個請求的登入者」是否已轉發；未登入時恆為 false。
+//	QuotedPost   被引用的貼文（最小欄位集合）；未引用或被引用者已刪除時省略。
 type forumPost struct {
 	ID           int64     `json:"id"`
 	Author       string    `json:"author"`
@@ -174,6 +178,8 @@ type forumPost struct {
 	LikeCount    int       `json:"likeCount"`
 	Liked        bool      `json:"liked"`
 	Bookmarked   bool      `json:"bookmarked"`
+	RepostCount  int       `json:"repostCount"`
+	Reposted     bool      `json:"reposted"`
 	Pinned       bool      `json:"pinned,omitempty"`
 	Edited       bool      `json:"edited,omitempty"`
 	CommentCount int       `json:"commentCount"`
@@ -185,6 +191,31 @@ type forumPost struct {
 	// 而那一筆回應裡沒有任何欄位需要它。送出 `category: {id: 0}` 會讓前端必須
 	// 判斷「id 為 0 代表沒有分類」這個只有後端知道的約定。
 	Category *forumPostCategory `json:"category,omitempty"`
+	// QuotedPost 是引用貼文時內嵌的被引用內容。刻意用另一個型別而不是遞迴
+	// 的 forumPost：引用只顯示作者、時間、文字與首圖，不需要按讚數、留言數、
+	// 引用巢狀（避免 JSON 無限遞迴），也不含任何 email。
+	QuotedPost *forumQuotedPost `json:"quotedPost,omitempty"`
+	// authorEmail 是 scanForumPostRow 暫存的原始 author_email（庫值）：呼叫端
+	// 以它算 AuthorKey 與批次查標籤，Author 欄位對外只能放顯示名稱。不帶 json
+	// 標籤 —— 未匯出的欄位不會進 JSON，email 因此不會外洩到回應裡。
+	authorEmail string
+	// quotedPostID 是庫值 quoted_post_id（0 = 無引用），供 loadForumPosts
+	// 批次補上 QuotedPost；不進 JSON。
+	quotedPostID int64
+}
+
+// forumQuotedPost 是貼文回應裡內嵌的被引用貼文摘要。
+//
+// 刻意不包含 authorEmail、likeCount、commentCount 等欄位：引用卡片只需要
+// 回答「這篇在引用誰、說了什麼」，而公開 API 永遠不輸出 email。
+type forumQuotedPost struct {
+	ID           int64     `json:"id"`
+	Author       string    `json:"author"`
+	AuthorKey    string    `json:"authorKey"`
+	AuthorAvatar string    `json:"authorAvatar,omitempty"`
+	Content      string    `json:"content"`
+	CreatedAt    time.Time `json:"createdAt"`
+	ImageURL     string    `json:"imageUrl,omitempty"`
 }
 
 // forumPostCategory 是貼文回應裡內嵌的分類。
@@ -219,15 +250,15 @@ type forumPostCategory struct {
 //	          前端要靠它決定「這一則還能不能被回覆」，而「省略」與「第一層」在
 //	          這裡無法區分 —— 第一層正是那個不出現的值。
 type forumComment struct {
-	ID           int64    `json:"id"`
-	Author       string   `json:"author"`
-	AuthorKey    string   `json:"authorKey"`
-	AuthorAvatar string   `json:"authorAvatar,omitempty"`
-	Content      string   `json:"content"`
+	ID           int64     `json:"id"`
+	Author       string    `json:"author"`
+	AuthorKey    string    `json:"authorKey"`
+	AuthorAvatar string    `json:"authorAvatar,omitempty"`
+	Content      string    `json:"content"`
 	CreatedAt    time.Time `json:"createdAt"`
-	Edited       bool     `json:"edited,omitempty"`
-	ParentID     int64    `json:"parentId,omitempty"`
-	Depth        int      `json:"depth"`
+	Edited       bool      `json:"edited,omitempty"`
+	ParentID     int64     `json:"parentId,omitempty"`
+	Depth        int       `json:"depth"`
 }
 
 // forumCommentMaxDepth 是留言的層級上限（第一層留言本身算第 1 層）。
@@ -295,10 +326,11 @@ type updateForumPostRequest struct {
 //	         400 —— 與附圖同一個原則：寫入當下就擋掉不可能正確的值，而不是
 //	         存進去之後讓某一頁少顯示一篇貼文。
 type createForumPostRequest struct {
-	Content    string   `json:"content"`
-	ImageURL   string   `json:"imageUrl"`
-	ImageURLs  []string `json:"imageUrls"`
-	CategoryID int64    `json:"categoryId"`
+	Content      string   `json:"content"`
+	ImageURL     string   `json:"imageUrl"`
+	ImageURLs    []string `json:"imageUrls"`
+	CategoryID   int64    `json:"categoryId"`
+	QuotedPostID int64    `json:"quotedPostId"`
 }
 
 // forumReportRequest 是檢舉端點的請求主體，post 與 comment 共用。
@@ -353,17 +385,20 @@ func (s *Server) handleForumPosts(w http.ResponseWriter, r *http.Request) {
 // 顯示未追蹤」，而且只在特定頁面出現。寫成單一字串之後，欄位集合不再是三份
 // 需要各記各的約定。
 //
-// 佔位符有兩個，都是「目前這個請求的登入者」：liked_by_me 與 bookmarked_by_me
-// 各一個。呼叫端必須把它放在所有 condition 佔位符之前，而且要傳**兩次**同一個
-// 值；未登入時傳空字串，兩個 EXISTS 子查詢自然恆為 false，因此讀取端點不需要
-// 額外的登入判斷。刻意不把兩個狀態合成一個查詢參數（例如讓參數只出現一次再在
-// SQL 裡重複引用）——MySQL 的 ? 是位置式的，SQL 裡出現兩次就得傳兩個值，這裡
-// 的兩個 ? 正是它實際的形狀。
+// 佔位符有三個，都是「目前這個請求的登入者」：liked_by_me、bookmarked_by_me
+// 與 reposted_by_me 各一個。呼叫端必須把它放在所有 condition 佔位符之前，而且
+// 要傳**三次**同一個值；未登入時傳空字串，三個 EXISTS 子查詢自然恆為 false，
+// 因此讀取端點不需要額外的登入判斷。刻意不把狀態合成一個查詢參數（例如讓參數
+// 只出現一次再在 SQL 裡重複引用）——MySQL 的 ? 是位置式的，SQL 裡出現兩次就
+// 得傳兩個值，這裡的三個 ? 正是它實際的形狀。
 //
-// author_avatar 是這張表唯一的例外：它不在 forum_posts 上，因此投影必須靠
-// LEFT JOIN forum_profiles 才拿得到（見下方 forumPostFrom 的說明）。把它放進
-// 投影而不是讓每個呼叫端各自補一次查詢，是「三種來源回同一種欄位」這條規則的
-// 直接延伸 —— 少了它的症狀不會是編譯錯誤，而是「搜尋結果裡的作者沒有頭像」。
+// author_avatar 與 author_nickname 是這兩個欄位的例外：它们都不在 forum_posts
+// 上，因此投影必須靠 LEFT JOIN forum_profiles 才拿得到（見下方 forumPostFrom
+// 的說明）。把它們放進投影而不是讓每個呼叫端各自補一次 per-row 查詢
+// （forumAuthor 的 N+1），是「三種來源回同一種欄位」這條規則的直接延伸 ——
+// 少了它們的症狀不會是編譯錯誤，而是「搜尋結果裡的作者沒有頭像與暱稱」。
+// nickname 可能為 NULL（作者沒有個人資料列）或空白，退化規則（空/空白時用
+// publicForumAuthor(email)）與 forumAuthor 相同，由 scanForumPostRow 套用。
 //
 // 追蹤狀態刻意不在這裡：它是「頁面層的一次查詢結果」（見 forum_follow_handlers.go
 // 的 handleForumFollows），不是每篇貼文的屬性。放進這個投影會讓三個查詢各多一
@@ -374,7 +409,7 @@ func (s *Server) handleForumPosts(w http.ResponseWriter, r *http.Request) {
 // 帶它，症狀會是「這篇文章在首頁有『已編輯』標記、在搜尋結果裡沒有」，而那
 // 只會出現在特定頁面。scan 端因此多一個 sql.NullTime（NULL = 從未編輯，見
 // MigrateMySQL 第 28 步）。
-const forumPostProjection = `fp.id, fp.author_email, pr.avatar_url AS author_avatar, fp.content, fp.created_at, fp.image_url, fp.pinned, fp.updated_at,
+const forumPostProjection = `fp.id, fp.author_email, pr.avatar_url AS author_avatar, pr.nickname AS author_nickname, fp.content, fp.created_at, fp.image_url, fp.pinned, fp.updated_at,
 		(SELECT COUNT(*) FROM forum_post_likes WHERE post_id = fp.id) AS like_count,
 		(SELECT COUNT(*) FROM forum_post_comments WHERE post_id = fp.id) AS comment_count,
 		CASE WHEN EXISTS (
@@ -385,7 +420,13 @@ const forumPostProjection = `fp.id, fp.author_email, pr.avatar_url AS author_ava
 		    SELECT 1 FROM forum_post_bookmarks
 		    WHERE post_id = fp.id AND author_email = ?
 		) THEN 1 ELSE 0 END AS bookmarked_by_me,
-		fp.category_id, c.slug AS category_slug, c.name AS category_name`
+		(SELECT COUNT(*) FROM forum_post_reposts WHERE post_id = fp.id) AS repost_count,
+		CASE WHEN EXISTS (
+		    SELECT 1 FROM forum_post_reposts
+		    WHERE post_id = fp.id AND author_email = ?
+		) THEN 1 ELSE 0 END AS reposted_by_me,
+		fp.category_id, c.slug AS category_slug, c.name AS category_name,
+		fp.quoted_post_id`
 
 // forumPostFrom 是所有公開貼文查詢共用的 FROM 子句。
 //
@@ -401,7 +442,8 @@ const forumPostProjection = `fp.id, fp.author_email, pr.avatar_url AS author_ava
 //
 // ON 的條件是 author_email 等值比對：forum_profiles 的主鍵就是 author_email，
 // 因此這是一對一查找，不會複製文章列。它也會走主鍵，不會讓這條查詢多一次全表
-// 掃描 —— 代價是三張表各多一次主鍵查找，與 forumAuthor 的 per-row 查詢同層級。
+// 掃描 —— 代價是三張表各多一次主鍵查找，與 forumAuthor 的 per-row 查詢同層級，
+// 但整頁只做一次 JOIN 而不是每篇各一次往返。
 //
 // 第二個 JOIN 是 forum_categories（分類），理由與上面完全相同：category_name 是
 // 卡片上「這一區」那顆膠囊要用的文字，而它不在 forum_posts 上。category_id 為 0
@@ -484,14 +526,20 @@ type rowScanner interface {
 // 「runtime error: index out of range」或「欄位整欄錯位」—— 錯位更糟，因為
 // 它不會出錯，只會把 likeCount 顯示成 commentCount。
 //
-// 頭像這一次多了第二件必須同步的事：author_avatar 住在 forum_profiles，因此
-// 掃描進來的值必須是 sql.NullString —— LEFT JOIN 對「沒有個人資料列」的作者
-// 給 NULL，直接掃進 string 會讓那一篇貼文所屬的整個列表端點回 500（理由見
-// forumPostFrom）。
+// 頭像與暱稱多了必須同步的事：author_avatar 與 author_nickname 都住在
+// forum_profiles，因此掃描進來的值必須是 sql.NullString —— LEFT JOIN 對
+// 「沒有個人資料列」的作者給 NULL，直接掃進 string 會讓那一篇貼文所屬的
+// 整個列表端點回 500（理由見 forumPostFrom）。nickname 的退化規則
+// （NULL／空／純空白 → publicForumAuthor(email)）與 forumAuthor 一致，
+// 也在此處套用 —— 這正是投影取代 per-row forumAuthor 查詢的那一步。
+//
+// post.Author 在此暫存的是**原始 author_email**（庫值），由呼叫端先取走、
+// 覆寫成顯示名稱之後才送出去：這個「先存 email 再覆寫」的模式與呼叫端的
+// AuthorKey／標籤批次查詢共用同一個 email，也避免把 email 外洩到回應裡。
 func scanForumPostRow(row rowScanner) (forumPost, error) {
 	var post forumPost
 	// CASE WHEN EXISTS 的結果以 0/1 呈現，MySQL 沒有原生布林型別。
-	var liked, bookmarked, pinned int
+	var liked, bookmarked, reposted, pinned int
 	// updated_at 可為 NULL（「從未被編輯」，見 MigrateMySQL 第 28 步），因此
 	// 必須用可空型別掃描：直接掃進 time.Time 會讓每一篇未編輯過的貼文都變成
 	// 掃描錯誤，而症狀是整個列表端點回 500。
@@ -499,6 +547,9 @@ func scanForumPostRow(row rowScanner) (forumPost, error) {
 	// author_avatar 的 NULL 來自 LEFT JOIN 而不是欄位本身（avatar_url 是
 	// NOT NULL，見 MigrateMySQL 第 29 步）：這位作者從未建過個人資料。
 	var authorAvatar sql.NullString
+	// author_nickname 的 NULL 同樣來自 LEFT JOIN；而且欄位本身可能是空白
+	// 字串（早期資料或只填了 bio），兩種都要退化（見 forumAuthor）。
+	var authorNickname sql.NullString
 	// category_slug / category_name 的 NULL 來自 LEFT JOIN：category_id 為 0
 	// （未分類）時 forum_categories 裡沒有 id = 0 的那一列。兩者必須用
 	// 可空型別掃描 —— 直接掃進 string 會讓**每一篇未分類的貼文**都變成掃描
@@ -506,18 +557,33 @@ func scanForumPostRow(row rowScanner) (forumPost, error) {
 	var categorySlug, categoryName sql.NullString
 	// category_id 本身不是 NULL（欄位 NOT NULL DEFAULT 0），因此用 int64。
 	var categoryID int64
-	if err := row.Scan(&post.ID, &post.Author, &authorAvatar, &post.Content, &post.CreatedAt, &post.ImageURL,
+	if err := row.Scan(&post.ID, &post.Author, &authorAvatar, &authorNickname, &post.Content, &post.CreatedAt, &post.ImageURL,
 		&pinned, &updatedAt, &post.LikeCount, &post.CommentCount, &liked, &bookmarked,
-		&categoryID, &categorySlug, &categoryName); err != nil {
+		&post.RepostCount, &reposted, &categoryID, &categorySlug, &categoryName, &post.quotedPostID); err != nil {
 		return forumPost{}, err
 	}
 	post.Liked = liked == 1
 	post.Bookmarked = bookmarked == 1
+	post.Reposted = reposted == 1
 	post.Pinned = pinned == 1
 	post.Edited = updatedAt.Valid
 	// 此刻存的是庫值（純檔名），完整網址由呼叫端與附圖共用同一把 token 現組
 	// （見 loadForumPosts）。scan 端因此不必知道 token 的存在。
 	post.AuthorAvatar = authorAvatar.String
+	// 呼叫端（loadForumPosts、loadForumPostsByIDs）需要原始 email 去算
+	// AuthorKey 與批次查標籤，因此 scan 先把庫值存進 authorEmail，Author
+	// 欄位暫時也放同一個 email —— 顯示名稱由呼叫端覆寫（「先存 email 再覆寫」
+	// 的既有模式，見 loadForumPosts）。
+	post.authorEmail = post.Author
+	// 顯示名稱在此套好：有非空白的 nickname 就用它，否則退化成匿名代號，
+	// 與 forumAuthor 的退化規則一致（NULL／空／純空白都算沒設定）。
+	// 呼叫端取走 authorEmail 之後會把 Author 換回 email 去算 key，最後再由
+	// 批次結果補顯示名稱 —— email 因此不會外洩到回應裡。
+	if nickname := strings.TrimSpace(authorNickname.String); nickname != "" {
+		post.Author = nickname
+	} else {
+		post.Author = publicForumAuthor(post.authorEmail)
+	}
 	// category_id 為 0 時不組 Category：那代表「未分類」，而它不是一個分類列。
 	//
 	// slug 或 name 為 NULL 但 id 不為 0 是資料異常（分類列被刪掉了、而貼文還
@@ -543,18 +609,21 @@ func scanForumPostRow(row rowScanner) (forumPost, error) {
 // 過濾，也不可能寫出兩個 WHERE。若讓呼叫端連 WHERE 一起給，這裡就得判斷
 // 「它有沒有以 WHERE 開頭」——那種解析正是讓過濾條件被悄悄繞過的原因。
 //
-// 三個逐列查詢（暱稱、標籤、圖片 token）是已知的 N+1：主查詢要維持單一、可走
-// idx_forum_posts_created_at 的形態，而把標籤 join 進去會因一對多而複製文章列，
-// 反而更貴。單頁筆數由 pageSize 封頂，因此最壞情況可控。
+// 逐列查詢的 N+1 處理：暱稱已改由 projection 的 LEFT JOIN 一次帶回
+// （author_nickname，退化規則在 scanForumPostRow 內套用），不再逐篇呼叫
+// forumAuthor；標籤改以 forumAuthorTagsBatch 用**一個 IN 查詢**取回整頁
+// 所有作者的標籤（去重 email、空清單不查 DB），不再逐篇呼叫 forumAuthorTags。
+// 剩下的 per-row 工作只有圖片 token，而它整頁共用一把、只在真的有圖時簽發。
+// 標籤沒有 join 進主查詢：那會因一對多而複製文章列，反而更貴。
 func (s *Server) loadForumPosts(r *http.Request, condition string, conditionArgs []interface{}, pageSize, offset int) ([]forumPost, error) {
 	ctx := r.Context()
-	// 參數順序即 SQL 裡 ? 的出現順序：投影的 currentUser × 2（liked_by_me 與
-	// bookmarked_by_me）→ condition → LIMIT/OFFSET。
-	// ResolveUser 只呼叫一次：兩處的 ? 是同一個值，再解析一次只是同一個 lookup
+	// 參數順序即 SQL 裡 ? 的出現順序：投影的 currentUser × 3（liked_by_me、
+	// bookmarked_by_me 與 reposted_by_me）→ condition → LIMIT/OFFSET。
+	// ResolveUser 只呼叫一次：三處的 ? 是同一個值，再解析一次只是同一個 lookup
 	// 做兩遍。
 	viewer := s.sessions.ResolveUser(r)
-	args := make([]interface{}, 0, len(conditionArgs)+4)
-	args = append(args, viewer, viewer)
+	args := make([]interface{}, 0, len(conditionArgs)+5)
+	args = append(args, viewer, viewer, viewer)
 	args = append(args, conditionArgs...)
 	args = append(args, pageSize, offset)
 
@@ -583,6 +652,10 @@ func (s *Server) loadForumPosts(r *http.Request, condition string, conditionArgs
 	// 整頁共用同一個 media token。前端離開頁面時只呼叫一次 release 就能釋放整頁圖片，
 	// 也讓每個列表請求在 Redis 只增加一個 key。
 	mediaToken := ""
+	// 先收集這頁的所有 author_email，迴圈結束後用**一個** IN 查詢批次取回
+	// 標籤（forumAuthorTagsBatch），取代逐篇的 forumAuthorTags N+1。
+	// 去重在收集階段完成：同一位作者可能發了多篇，IN 裡不需要重複的值。
+	authorEmails := make([]string, 0, pageSize)
 	for rows.Next() {
 		post, err := scanForumPostRow(rows)
 		if err != nil {
@@ -620,18 +693,11 @@ func (s *Server) loadForumPosts(r *http.Request, condition string, conditionArgs
 			post.ImageURL = ""
 		}
 		post.AuthorAvatar = s.forumImageURL(avatarName, mediaToken)
-		// 先把原始 email 存起來再覆寫 Author：下游都需要 email 來查暱稱、
-		// 雜湊與標籤，而 Author 欄位對外只能放顯示名稱。
-		authorEmail := post.Author
-		post.Author = s.forumAuthor(r, authorEmail)
-		post.AuthorKey = s.forumAuthorKey(authorEmail)
-		post.AuthorTags, err = s.forumAuthorTags(ctx, authorEmail)
-		if err != nil {
-			// 標籤是裝飾性資訊，但此處選擇讓整個請求失敗而非安靜地省略，
-			// 避免同一篇文章在不同請求中出現不同欄位組合而干擾前端渲染。
-			logger.ErrorfContext(ctx, "[FORUM] 讀取用戶標籤失敗: %v", err)
-			return nil, err
-		}
+		// 顯示名稱已由 projection 的 author_nickname 在 scan 階段套好（含退化
+		// 規則），這裡只收走原始 email 去算 AuthorKey 與批次查標籤 —— 不再逐篇
+		// 呼叫 forumAuthor。
+		authorEmails = append(authorEmails, post.authorEmail)
+		post.AuthorKey = s.forumAuthorKey(post.authorEmail)
 		// 逐筆 INFO 記錄已移除：每頁 25 筆的同步寫入在高流量時拖慢回應，
 		// 異常流量仍可由監控頁的 per-route 統計察覺。
 		posts = append(posts, post)
@@ -642,7 +708,134 @@ func (s *Server) loadForumPosts(r *http.Request, condition string, conditionArgs
 		logger.ErrorfContext(ctx, "[FORUM] 讀取文章串流失敗: %v", err)
 		return nil, err
 	}
+	// 批次補標籤：一個 IN 查詢取回整頁所有作者的標籤，再依 email 分組回填。
+	// 標籤是裝飾性資訊，但此處選擇讓整個請求失敗而非安靜地省略，
+	// 避免同一篇文章在不同請求中出現不同欄位組合而干擾前端渲染。
+	tagsByEmail, err := s.forumAuthorTagsBatch(ctx, authorEmails)
+	if err != nil {
+		logger.ErrorfContext(ctx, "[FORUM] 讀取用戶標籤失敗: %v", err)
+		return nil, err
+	}
+	for index := range posts {
+		posts[index].AuthorTags = tagsByEmail[posts[index].authorEmail]
+	}
+	// 批次補引用貼文：一個 IN 查詢取回整頁被引用的貼文摘要，再依 quotedPostID
+	// 回填。沒有引用時不查 DB；有引用附圖或頭像時沿用整頁那把 media token。
+	if mediaToken, err = s.attachQuotedPosts(ctx, posts, mediaToken); err != nil {
+		logger.ErrorfContext(ctx, "[FORUM] 讀取引用貼文失敗: %v", err)
+		return nil, err
+	}
 	return posts, nil
+}
+
+// forumQuotedPostRow 是批次查詢被引用貼文時的中間結果：ImageURL 與
+// AuthorAvatar 仍是庫值（檔名／JSON），由 attachQuotedPosts 用整頁的 media
+// token 換成可讀網址。AuthorEmail 只在後端用來算 AuthorKey，永不進 JSON。
+type forumQuotedPostRow struct {
+	ID           int64
+	AuthorEmail  string
+	AuthorAvatar sql.NullString
+	AuthorName   sql.NullString
+	Content      string
+	CreatedAt    time.Time
+	ImageURL     string
+}
+
+// loadForumQuotedPostRows 以單一 IN 查詢取回一批被引用貼文的可見摘要。
+//
+// 被引用貼文已軟刪除時不回傳：引用卡片因此只剩外層貼文，不會把作者已經刪掉
+// 的內容繼續留在公開頁面。這裡刻意只 JOIN forum_profiles 取暱稱與頭像，不
+// 計算按讚／留言／轉發數 —— 引用卡片不需要那些欄位。
+func (s *Server) loadForumQuotedPostRows(ctx context.Context, ids []int64) (map[int64]forumQuotedPostRow, error) {
+	result := make(map[int64]forumQuotedPostRow, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	placeholders := make([]string, 0, len(ids))
+	args := make([]interface{}, 0, len(ids))
+	for _, id := range ids {
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT fp.id, fp.author_email, pr.avatar_url, pr.nickname, fp.content, fp.created_at, fp.image_url
+		FROM forum_posts fp
+		LEFT JOIN forum_profiles pr ON pr.author_email = fp.author_email
+		WHERE fp.deleted_at IS NULL AND fp.id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row forumQuotedPostRow
+		if err := rows.Scan(&row.ID, &row.AuthorEmail, &row.AuthorAvatar, &row.AuthorName,
+			&row.Content, &row.CreatedAt, &row.ImageURL); err != nil {
+			return nil, err
+		}
+		result[row.ID] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// attachQuotedPosts 把 posts 裡 quotedPostID 對應的摘要補上 QuotedPost。
+//
+// mediaToken 以值傳入、以值回傳：呼叫端原本可能已經為整頁的其他圖片簽過
+// token，這裡沿用同一把；若引用貼文帶圖而整頁還沒有 token，則在這裡補簽。
+// 回傳的 token 讓呼叫端後續（例如搜尋結果的重排）仍可沿用。
+func (s *Server) attachQuotedPosts(ctx context.Context, posts []forumPost, mediaToken string) (string, error) {
+	ids := make([]int64, 0)
+	seen := make(map[int64]bool)
+	for index := range posts {
+		id := posts[index].quotedPostID
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return mediaToken, nil
+	}
+	rowsByID, err := s.loadForumQuotedPostRows(ctx, ids)
+	if err != nil {
+		return mediaToken, err
+	}
+	for index := range posts {
+		row, ok := rowsByID[posts[index].quotedPostID]
+		if !ok {
+			continue
+		}
+		imageNames := s.forumImageFileNames(row.ImageURL)
+		avatarName := s.forumImageFileName(row.AuthorAvatar.String)
+		if (len(imageNames) > 0 || avatarName != "") && mediaToken == "" {
+			token, err := s.createMediaToken(ctx)
+			if err != nil {
+				return mediaToken, fmt.Errorf("%w: %v", errMediaTokenUnavailable, err)
+			}
+			mediaToken = token
+		}
+		author := strings.TrimSpace(row.AuthorName.String)
+		if author == "" {
+			author = publicForumAuthor(row.AuthorEmail)
+		}
+		quoted := &forumQuotedPost{
+			ID:        row.ID,
+			Author:    author,
+			AuthorKey: s.forumAuthorKey(row.AuthorEmail),
+			Content:   row.Content,
+			CreatedAt: row.CreatedAt,
+		}
+		if avatarName != "" {
+			quoted.AuthorAvatar = s.forumImageURL(avatarName, mediaToken)
+		}
+		if len(imageNames) > 0 {
+			quoted.ImageURL = s.forumImageURL(imageNames[0], mediaToken)
+		}
+		posts[index].QuotedPost = quoted
+	}
+	return mediaToken, nil
 }
 
 // listForumPosts 回傳依 created_at DESC, id DESC 排序的文章分頁（全站動態）。
@@ -1389,7 +1582,7 @@ func (s *Server) handleForumComments(w http.ResponseWriter, r *http.Request) {
 		 * 與 listForumFollows、handleForumPublicProfile、handleForumProfile
 		 * 對同一件事的處理一致（也與 forumAuthor 對 DB 錯誤退化成匿名代號同源）。
 		 // 一次失敗等於整頁都沒有頭像，也比「前三則有、後五則沒有」一致。
-		 */
+		*/
 		mediaToken := ""
 		avatarTokenFailed := false
 		comments := make([]forumComment, 0)
@@ -1580,7 +1773,7 @@ func (s *Server) handleForumComments(w http.ResponseWriter, r *http.Request) {
 			ID: id, Author: s.forumAuthor(r, author), AuthorKey: s.forumAuthorKey(author),
 			AuthorAvatar: authorAvatarURL,
 			Content:      req.Content, CreatedAt: createdAt,
-			ParentID:     req.ParentID, Depth: depth,
+			ParentID: req.ParentID, Depth: depth,
 		},
 	})
 }
@@ -1661,6 +1854,10 @@ func (s *Server) handleForumPostAction(w http.ResponseWriter, r *http.Request) {
 	// 尾綴分派形狀。兩個尾綴互不包含，先後順序不影響判定。
 	if strings.HasSuffix(r.URL.Path, "/bookmark") {
 		s.handleForumPostBookmark(w, r)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/repost") {
+		s.handleForumPostRepost(w, r)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/report") {
@@ -2518,10 +2715,10 @@ func (s *Server) handleForumPublicProfile(w http.ResponseWriter, r *http.Request
 	if name := s.forumImageFileName(avatar); name != "" {
 		token, tokenErr := s.createMediaToken(r.Context())
 		if tokenErr != nil {
-	// 頭像載入失敗不該讓整份公開資料開天窗：回空字串，前端因此退回
-	// 顯示暱稱首字，而暱稱與簡介仍然看得到（與下面追蹤狀態對 DB 錯誤
-	// 退化成 false 是同一個取捨）。
-	logger.WarnfContext(r.Context(), "[FORUM] 建立公開頭像 token 失敗: %v", tokenErr)
+			// 頭像載入失敗不該讓整份公開資料開天窗：回空字串，前端因此退回
+			// 顯示暱稱首字，而暱稱與簡介仍然看得到（與下面追蹤狀態對 DB 錯誤
+			// 退化成 false 是同一個取捨）。
+			logger.WarnfContext(r.Context(), "[FORUM] 建立公開頭像 token 失敗: %v", tokenErr)
 		} else {
 			avatarURL = s.forumImageURL(name, token)
 		}
@@ -2712,6 +2909,10 @@ func (s *Server) handleForumProfile(w http.ResponseWriter, r *http.Request) {
 //
 // 標籤由管理員在 /api/admin/tags 指派，使用者無法自行修改，因此這裡是唯讀查詢。
 // 標籤表無關聯到論壇內容，但文章列表會回傳它，讓前端可以在作者名旁顯示身份標示。
+//
+// 這是「組單一貼文物件」用的 per-row 版本（目前只有 createForumPost 新建
+// 貼文後的那一份物件走它）；整頁列表請用 forumAuthorTagsBatch，
+// 以一個 IN 查詢取代逐篇的 N+1。
 func (s *Server) forumAuthorTags(ctx context.Context, email string) ([]string, error) {
 	// JOIN forum_user_tags 取名稱；關聯表的主鍵是 (user_email, tag_id) 且另有
 	// idx_..._tag_id，兩個方向的存取都不需要額外索引。
@@ -2737,6 +2938,72 @@ func (s *Server) forumAuthorTags(ctx context.Context, email string) ([]string, e
 	}
 	// 迭代中途出錯也必須回報，否則呼叫端會把「讀了一半」當成「就這些」。
 	return tags, rows.Err()
+}
+
+// forumAuthorTagsBatch 以**一個 IN 查詢**取回整頁所有作者的標籤，回傳
+// email → 標籤清單的對照表，供貼文列表批次回填（取代 forumAuthorTags 的 N+1）。
+//
+// 與 forumAuthorTags 的兩點差異：
+//   - IN 清單去重：同一位作者可能發了多篇貼文，重複的 email 只需要查一次。
+//   - 每個有出現在輸入裡的 email 都 guarantee 一組值：沒有標籤的作者對應
+//     到**非 nil 的空切片**，維持與逐篇版本「空切片非 nil」的既有回應形狀
+//     （omitempty 下的 JSON 表現因此一致）。
+//
+// 空清單不查 DB：一頁沒有任何貼文時，一個 IN () 是無意義的 SQL。
+// 排序：SQL 仍是 ORDER BY t.name ASC，同一作者的標籤維持名稱遞增。
+//
+// 代價取捨：IN 清單最長是單頁筆數（pageSize 封頂），而 JOIN 的存取路徑與
+// 逐篇版本完全相同（都是 user_email 等值比對走複合主鍵）—— 省下的是
+// 「每篇一次往返」，不是每次查詢的成本。
+func (s *Server) forumAuthorTagsBatch(ctx context.Context, emails []string) (map[string][]string, error) {
+	// 先初始化對照表並去重：沒有標籤的作者之後靠「key 存在但值是空切片」
+	// 與「逐篇版本回傳空切片」保持一致。
+	tagsByEmail := make(map[string][]string, len(emails))
+	unique := make([]string, 0, len(emails))
+	for _, email := range emails {
+		if _, ok := tagsByEmail[email]; ok {
+			continue
+		}
+		tagsByEmail[email] = make([]string, 0)
+		unique = append(unique, email)
+	}
+	if len(unique) == 0 {
+		// 空清單（或全部重複）不需要查 DB。
+		return tagsByEmail, nil
+	}
+
+	placeholders := make([]string, 0, len(unique))
+	args := make([]interface{}, 0, len(unique))
+	for _, email := range unique {
+		placeholders = append(placeholders, "?")
+		args = append(args, email)
+	}
+	// JOIN 與 ORDER BY 與 forumAuthorTags 完全相同；差異只在 WHERE 從單一等值
+	// 變成 IN。三個欄位讓結果能分組回各作者。
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.user_email, t.name
+		FROM forum_user_tag_assignments a
+		JOIN forum_user_tags t ON t.id = a.tag_id
+		WHERE a.user_email IN (`+strings.Join(placeholders, ",")+`)
+		ORDER BY t.name ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var email, name string
+		if err := rows.Scan(&email, &name); err != nil {
+			return nil, err
+		}
+		// key 一定存在：SQL 只回 IN 清單裡的人，而清單已先填進對照表。
+		// 依 SQL 的 ASC 順序 append，組出來的清單即為名稱遞增。
+		tagsByEmail[email] = append(tagsByEmail[email], name)
+	}
+	// 迭代中途出錯也必須回報，否則呼叫端會把「讀了一半」當成「就這些」。
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tagsByEmail, nil
 }
 
 // forumAuthorAvatarURL 組成某位使用者頭像的公開網址，沒有頭像時回傳空字串。
@@ -2961,14 +3228,65 @@ func (s *Server) createForumPost(w http.ResponseWriter, r *http.Request) {
 		category = &forumPostCategory{ID: found.ID, Slug: found.Slug, Name: found.Name}
 	}
 
+	// 引用貼文：0 代表一般貼文，負數直接視為不合法。非 0 時必須指向一篇
+	// 還活著的貼文 —— 引用已刪除的內容等於把作者刪掉的文字重新帶回公開頁，
+	// 因此在寫入當下就擋掉，而不是存進去後讓讀取端靜默省略。
+	var quotedPost *forumQuotedPost
+	quotedPostID := req.QuotedPostID
+	if quotedPostID < 0 {
+		badRequest(w, "invalid quoted post id")
+		return
+	}
+	if quotedPostID > 0 {
+		rowsByID, err := s.loadForumQuotedPostRows(r.Context(), []int64{quotedPostID})
+		if err != nil {
+			logger.ErrorfContext(r.Context(), "[FORUM] 檢查引用貼文失敗 quoted_post_id=%d: %v", quotedPostID, err)
+			internalError(w, "unable to load quoted post")
+			return
+		}
+		row, ok := rowsByID[quotedPostID]
+		if !ok {
+			badRequest(w, "quoted post not found")
+			return
+		}
+		quotedImageNames := s.forumImageFileNames(row.ImageURL)
+		quotedAvatarName := s.forumImageFileName(row.AuthorAvatar.String)
+		if (len(quotedImageNames) > 0 || quotedAvatarName != "") && mediaToken == "" {
+			token, err := s.createMediaToken(r.Context())
+			if err != nil {
+				logger.ErrorfContext(r.Context(), "[FORUM] 建立圖片 token 失敗: %v", err)
+				writeError(w, http.StatusBadGateway, "unable to create media token")
+				return
+			}
+			mediaToken = token
+		}
+		quotedAuthor := strings.TrimSpace(row.AuthorName.String)
+		if quotedAuthor == "" {
+			quotedAuthor = publicForumAuthor(row.AuthorEmail)
+		}
+		quotedPost = &forumQuotedPost{
+			ID:        row.ID,
+			Author:    quotedAuthor,
+			AuthorKey: s.forumAuthorKey(row.AuthorEmail),
+			Content:   row.Content,
+			CreatedAt: row.CreatedAt,
+		}
+		if quotedAvatarName != "" {
+			quotedPost.AuthorAvatar = s.forumImageURL(quotedAvatarName, mediaToken)
+		}
+		if len(quotedImageNames) > 0 {
+			quotedPost.ImageURL = s.forumImageURL(quotedImageNames[0], mediaToken)
+		}
+	}
+
 	// 單一 INSERT 具原子性，不需要交易。寫入的是檔名，不是網址。
 	createdAt := time.Now()
 	// id 由應用層在寫入前產生：搜尋索引與回應都需要它，而資料庫的 id
 	// 已經不是 AUTO_INCREMENT，回讀 LastInsertId 也沒有意義。
 	id := idgen.Next()
 	if _, err := s.db.ExecContext(r.Context(),
-		`INSERT INTO forum_posts (id, author_email, content, image_url, category_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, author, req.Content, imageJSON, categoryID, createdAt); err != nil {
+		`INSERT INTO forum_posts (id, author_email, content, image_url, category_id, quoted_post_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, author, req.Content, imageJSON, categoryID, quotedPostID, createdAt); err != nil {
 		internalError(w, "unable to create forum post")
 		return
 	}
@@ -3003,8 +3321,8 @@ func (s *Server) createForumPost(w http.ResponseWriter, r *http.Request) {
 	// CreatedAt 沿用實際寫入資料庫的那個時間值（createdAt），而不是另取一次
 	// time.Now()：兩者可能相差不到一秒，而列表與首頁插入的項目必須顯示同一個時間。
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"ok":           true,
-		"item":         forumPost{ID: id, Author: s.forumAuthor(r, author), AuthorKey: s.forumAuthorKey(author), AuthorTags: authorTags, AuthorAvatar: authorAvatarURL, Content: req.Content, ImageURL: func() string {
+		"ok": true,
+		"item": forumPost{ID: id, Author: s.forumAuthor(r, author), AuthorKey: s.forumAuthorKey(author), AuthorTags: authorTags, AuthorAvatar: authorAvatarURL, Content: req.Content, ImageURL: func() string {
 			if len(imageNames) == 0 {
 				return ""
 			}
@@ -3015,7 +3333,7 @@ func (s *Server) createForumPost(w http.ResponseWriter, r *http.Request) {
 				out = append(out, s.forumImageURL(n, mediaToken))
 			}
 			return out
-		}(), CreatedAt: createdAt, Category: category},
+		}(), CreatedAt: createdAt, Category: category, QuotedPost: quotedPost},
 	})
 }
 
@@ -3207,6 +3525,15 @@ func (s *Server) handleForumPage(frontendDir string) http.HandlerFunc {
 			page = "forum-new.html"
 		case "/forum/profile", "/forum/profile/":
 			page = "forum-profile.html"
+		case "/forum/settings", "/forum/settings/":
+			// 設定頁落在 /forum/ 子樹（掛 requireLogin），因此未登入者會先被
+			// 303 導去登入頁，與追蹤、通知、收藏三頁相同。
+			page = "forum-settings.html"
+		case "/forum/search", "/forum/search/":
+			// 搜尋頁是公開唯讀頁（與 /api/forum/search 同一個權限等級），在
+			// server.go 另外註冊在 requireLogin 子樹之前；未登入者也能開啟
+			// 分享出去的搜尋連結，只有寫入動作才會被導去登入。
+			page = "forum-search.html"
 		case "/forum/others-profile", "/forum/others-profile/":
 			page = "forum-others-profile.html"
 		case "/forum/following", "/forum/following/":

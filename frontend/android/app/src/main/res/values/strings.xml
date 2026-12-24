@@ -15,4 +15,7 @@
     <string name="forum_notification_channel_id">forum_notifications</string>
     <string name="forum_notification_channel_name">論壇通知</string>
     <string name="forum_notification_channel_description">有人在你的貼文留言、回覆你的留言，或追蹤你時的通知</string>
+
+    <!-- Android 前台檔案 OTA 更新（GitHub Releases） -->
+    <string name="frontend_update_ready">前台已更新至 v%1$s，下次啟動生效</string>
 </resources>

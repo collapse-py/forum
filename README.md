@@ -42,6 +42,8 @@ framework、沒有 ORM），前端是 Vite + React 19 + TypeScript 的多頁應�
   資料庫只存檔名）
 - **Google OAuth2 登入**：僅申請 `userinfo.email`，沒有密碼、沒有本機帳號
 - **Elasticsearch 全文搜尋**：`ES_URL` 留空則自動退回 MySQL `LIKE`
+- **獨立搜尋頁**：`/forum/search?q=` 是可分享的搜尋頁；導覽列放大鏡、底部導覽與
+  個人頁入口都連到這裡，無關鍵字時顯示引導與熱門話題
 - **PWA**：可安裝、有 service worker 與 manifest
 
 **多語系**：17 個語系（含 `zh-TW` 為基準），阿拉伯文為 RTL。現有語系
@@ -255,6 +257,7 @@ docker compose --env-file deploy/settings.conf up -d       # 3. 起服務
 | [`docs/FRONTEND.md`](docs/FRONTEND.md) | 前端怎麼工作？怎麼加頁面、加語系？ | 改前端時 |
 | [`docs/IOS.md`](docs/IOS.md) | iOS 版怎麼建置、登入；推播為何不做（見 ANDROID_PUSH） | 建置或送審 iOS App 時 |
 | [`docs/ANDROID_PUSH.md`](docs/ANDROID_PUSH.md) | Android 推播（FCM）怎麼設定？Firebase 憑證怎麼申請？ | 建置 Android App 或啟用推播時 |
+| [`docs/ANDROID_UPDATE.md`](docs/ANDROID_UPDATE.md) | Android App 怎麼只從 GitHub Releases 更新前台 HTML/JS/CSS？怎麼發佈前台版本？ | 建置 Android App 或發佈前台更新時 |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 怎麼測試？CI 跑什麼？ | 貢獻程式碼時 |
 | [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) | 現在還有哪些沒處理完的？ | 下次 deploy 前 |
 | [`tools/i18n/README.md`](tools/i18n/README.md) | 批次翻譯的流程與驗證 | 要加語系時 |

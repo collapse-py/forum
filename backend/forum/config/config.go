@@ -207,20 +207,20 @@ type Config struct {
 	// 留空（預設）等於維持舊的「標頭優先」行為 —— 那在本站確實被一道會覆寫
 	// 這些標頭的代理擋在後面時是正確的，否則限流與 IP 封鎖都可被單一偽造標頭
 	// 繞過。完整的取捨見 httpapi/trustedproxy.go 的檔頭。
-	TrustedProxyCIDRs        string
-	RateLimitRequests        int           // RATE_LIMIT_REQUESTS
-	RateLimitWindow          time.Duration // RATE_LIMIT_WINDOW_SECONDS（設定檔單位：秒）
-	RateLimitUploadRequests  int           // RATE_LIMIT_UPLOAD_REQUESTS
-	RateLimitUploadWindow    time.Duration // RATE_LIMIT_UPLOAD_WINDOW_SECONDS（設定檔單位：秒）
-	RateLimitAuthRequests    int           // RATE_LIMIT_AUTH_REQUESTS
-	RateLimitAuthWindow      time.Duration // RATE_LIMIT_AUTH_WINDOW_SECONDS（設定檔單位：秒）
+	TrustedProxyCIDRs       string
+	RateLimitRequests       int           // RATE_LIMIT_REQUESTS
+	RateLimitWindow         time.Duration // RATE_LIMIT_WINDOW_SECONDS（設定檔單位：秒）
+	RateLimitUploadRequests int           // RATE_LIMIT_UPLOAD_REQUESTS
+	RateLimitUploadWindow   time.Duration // RATE_LIMIT_UPLOAD_WINDOW_SECONDS（設定檔單位：秒）
+	RateLimitAuthRequests   int           // RATE_LIMIT_AUTH_REQUESTS
+	RateLimitAuthWindow     time.Duration // RATE_LIMIT_AUTH_WINDOW_SECONDS（設定檔單位：秒）
 	// RateLimitReadRequests 是單一用戶端 IP 在 RateLimitReadWindow 內可以發出的
 	// 「分頁讀取」請求數（貼文動態、留言分頁、搜尋、各種清單分頁）。它刻意比
 	// 內容寫入的額度寬得多：無限捲動本來就會在幾秒內發出十幾頁，那是正常瀏覽
 	// 而不是攻擊。它的用途是擋掉失控的分頁轟炸（前端 bug、爬蟲、腳本），
 	// 而不是約束使用者的瀏覽速度。套用位置見 httpapi.Server 的 readRateLimiter。
-	RateLimitReadRequests int           // RATE_LIMIT_READ_REQUESTS
-	RateLimitReadWindow   time.Duration // RATE_LIMIT_READ_WINDOW_SECONDS（設定檔單位：秒）
+	RateLimitReadRequests    int           // RATE_LIMIT_READ_REQUESTS
+	RateLimitReadWindow      time.Duration // RATE_LIMIT_READ_WINDOW_SECONDS（設定檔單位：秒）
 	DbDSN                    string        // DB_DSN
 	DbMaxOpenConns           int           // DB_MAX_OPEN_CONNS
 	DbMaxIdleConns           int           // DB_MAX_IDLE_CONNS
@@ -256,23 +256,29 @@ type Config struct {
 	// （見 httpapi.DeriveAuthorKey 的說明），而 HMAC 的反推需要這把秘密。
 	// 它屬高敏感憑證：洩漏等於把「公開識別碼 ↔ 信箱」的對應表交出去，
 	// 與 GOOGLE_CLIENT_SECRET 同樣以明文載入、不寫日誌、不進版控。
-	AuthorKeySecret       string   // AUTHOR_KEY_SECRET（留空＝沿用 SHA-256 形態）
-	ESURL                 string   // ES_URL（留空＝不啟用 Elasticsearch，搜尋退回 MySQL LIKE）
-	ESIndex               string   // ES_INDEX（預設 forum_posts）
-	ESUsername            string   // ES_USERNAME（ES 的 Basic Auth 帳號，留空＝不驗證）
-	ESPassword            string   // ES_PASSWORD（ES 的 Basic Auth 密碼）
-	ESAPIKey              string   // ES_API_KEY（ES 的 API key，優先於 Basic Auth）
-	LogLevel              string   // LOG_LEVEL
-	LogFile               string   // LOG_FILE
-	LogFormat             string   // LOG_FORMAT（"json" 或 "text"）
-	MonitorRetentionHours int      // MONITOR_RETENTION_HOURS（分鐘彙總保留小時數）
-	AuditRetentionDays    int      // AUDIT_RETENTION_DAYS（稽核紀錄保留天數）
-	PostRetentionDays     int      // POST_RETENTION_DAYS（軟刪除貼文的保留天數，到期後連留言／按讚／附圖一併清除）
-	LogMaxSizeMB          int      // LOG_MAX_SIZE_MB（日誌檔輪替的大小上限 MB；0＝不輪替）
-	LogMaxFiles           int      // LOG_MAX_FILES（保留的輪替檔數，不含目前檔）
-	ForumName             string   // FORUM_NAME（站台顯示名稱，預設 "forum 論壇"）
-	ForumShortName        string   // FORUM_SHORT_NAME（標誌短名，留空＝沿用 ForumName）
-	ForumDescription      string   // FORUM_DESCRIPTION（manifest 說明，留空＝沿用 ForumName）
+	AuthorKeySecret string // AUTHOR_KEY_SECRET（留空＝沿用 SHA-256 形態）
+	// ApiEncryptionMode 是 API 應用層加密模式（API_ENCRYPTION_MODE）：
+	//   "off"      停用（握手端點回 404，所有 API 維持明文）
+	//   "optional" 預設：相容明文請求，帶加密標頭的請求回傳密文
+	//   "required" 要求 /api/* 必須加密（握手、sendBeacon、WebSocket、CSV 匯出除外）
+	// 詳見 httpapi/apicrypto.go 的協定說明與 docs/API.md。
+	ApiEncryptionMode     string // API_ENCRYPTION_MODE（預設 optional）
+	ESURL                 string // ES_URL（留空＝不啟用 Elasticsearch，搜尋退回 MySQL LIKE）
+	ESIndex               string // ES_INDEX（預設 forum_posts）
+	ESUsername            string // ES_USERNAME（ES 的 Basic Auth 帳號，留空＝不驗證）
+	ESPassword            string // ES_PASSWORD（ES 的 Basic Auth 密碼）
+	ESAPIKey              string // ES_API_KEY（ES 的 API key，優先於 Basic Auth）
+	LogLevel              string // LOG_LEVEL
+	LogFile               string // LOG_FILE
+	LogFormat             string // LOG_FORMAT（"json" 或 "text"）
+	MonitorRetentionHours int    // MONITOR_RETENTION_HOURS（分鐘彙總保留小時數）
+	AuditRetentionDays    int    // AUDIT_RETENTION_DAYS（稽核紀錄保留天數）
+	PostRetentionDays     int    // POST_RETENTION_DAYS（軟刪除貼文的保留天數，到期後連留言／按讚／附圖一併清除）
+	LogMaxSizeMB          int    // LOG_MAX_SIZE_MB（日誌檔輪替的大小上限 MB；0＝不輪替）
+	LogMaxFiles           int    // LOG_MAX_FILES（保留的輪替檔數，不含目前檔）
+	ForumName             string // FORUM_NAME（站台顯示名稱，預設 "forum 論壇"）
+	ForumShortName        string // FORUM_SHORT_NAME（標誌短名，留空＝沿用 ForumName）
+	ForumDescription      string // FORUM_DESCRIPTION（manifest 說明，留空＝沿用 ForumName）
 	// PushFCMServiceAccountFile 是 Firebase service account JSON 的路徑
 	// （PUSH_FCM_SERVICE_ACCOUNT_FILE），供後端以 FCM HTTP v1 把站內通知送到
 	// Android 手機（見 forum/push 的檔頭）。留空代表「部署者沒有設定推播」，
@@ -325,6 +331,7 @@ func Load(path string) (Config, error) {
 	cfg.RateLimitAuthWindow = time.Minute
 	cfg.RateLimitReadRequests = 60
 	cfg.RateLimitReadWindow = time.Minute
+	cfg.ApiEncryptionMode = "optional"
 	// 日誌輪替的預設值也在這裡預先寫入，而不是在 applyDefaults 兜底：
 	// LOG_MAX_SIZE_MB 的 0 是合法的「不輪替」，而 applyDefaults 的兜底
 	// 無法分辨「明確設成 0」與「沒有設定」—— 預先寫入讓明確的 0 能保留。
@@ -496,6 +503,17 @@ func Load(path string) (Config, error) {
 			// 的同樣處理）。空字串是合法值，代表「仍用未加鹽的 SHA-256」；
 			// 不在此處兜底產生隨機秘密，因為那樣每次重啟都會換掉所有人的公開識別碼。
 			cfg.AuthorKeySecret = val
+		case "API_ENCRYPTION_MODE":
+			// 只接受三個明確值；打錯字沿用 optional 而不是讓整個 API 突然
+			// 拒絕明文請求（required 是部署者必須明確選擇的模式）。
+			switch strings.ToLower(strings.TrimSpace(val)) {
+			case "off":
+				cfg.ApiEncryptionMode = "off"
+			case "required":
+				cfg.ApiEncryptionMode = "required"
+			default:
+				cfg.ApiEncryptionMode = "optional"
+			}
 		case "ES_URL":
 			// 去掉尾斜線：es 套件會以 baseURL + "/{index}" 組出路徑，
 			// 留著尾斜線會變成 "//forum_posts"（ES 容忍但 log 很難看）。

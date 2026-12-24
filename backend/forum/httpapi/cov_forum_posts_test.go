@@ -33,18 +33,19 @@ import (
 // covPostsMainColumns 是 forumPostProjection 的欄位順序，必須與 scanForumPostRow
 // 的 Scan 目標一一對應；少一欄會讓整個列表回 500，錯位則會安靜地顯示錯數字。
 var covPostsMainColumns = []string{
-	"id", "author_email", "author_avatar", "content", "created_at", "image_url",
+	"id", "author_email", "author_avatar", "author_nickname", "content", "created_at", "image_url",
 	"pinned", "updated_at", "like_count", "comment_count", "liked_by_me", "bookmarked_by_me",
-	"category_id", "category_slug", "category_name",
+	"repost_count", "reposted_by_me", "category_id", "category_slug", "category_name", "quoted_post_id",
 }
 
-// covPostsMainRow 依投影順序組一列。avatar 與 updated 可傳 nil，分別代表
-// LEFT JOIN 沒有個人資料、以及從未編輯過（sql.NullTime 的 Invalid）。
+// covPostsMainRow 依投影順序組一列。avatar、nickname 與 updated 可傳 nil，
+// 分別代表 LEFT JOIN 沒有個人資料／沒有暱稱、以及從未編輯過
+// （sql.NullTime 的 Invalid）。
 func covPostsMainRow(id int64, author string, avatar driverValue, content, image string,
 	pinned int64, updated driverValue, likeCount, commentCount, liked, bookmarked int64) []driverValue {
-	return []driverValue{id, author, avatar, content, time.Now(), image,
+	return []driverValue{id, author, avatar, nil, content, time.Now(), image,
 		pinned, updated, likeCount, commentCount, liked, bookmarked,
-		int64(0), nil, nil}
+		int64(0), int64(0), int64(0), nil, nil, int64(0)}
 }
 
 // covPostsEvilOriginRequest 造一個已登入但 Origin 不在白名單的請求。
@@ -165,11 +166,13 @@ func TestCovForumPostsList(t *testing.T) {
 	t.Run("含頭像標籤與編輯狀態", func(t *testing.T) {
 		h := newCovHarness(t)
 		h.srv.cfg.FilesServerPublicURL = "https://files.test"
+		row := covPostsMainRow(7, "a@example.com", "avatar.png", "內文", "/files/pic.png",
+			1, time.Now(), 3, 2, 1, 1)
+		row[3] = "作者"
 		h.rows("FROM forum_posts fp", covPostsMainColumns,
-			covPostsMainRow(7, "a@example.com", "avatar.png", "內文", "/files/pic.png",
-				1, time.Now(), 3, 2, 1, 1))
-		h.rows("FROM forum_user_tag_assignments a", []string{"name"}, []driverValue{"VIP"})
-		h.rows("SELECT nickname FROM forum_profiles WHERE author_email", []string{"nickname"}, []driverValue{"作者"})
+			row)
+		h.rows("FROM forum_user_tag_assignments a", []string{"user_email", "name"},
+			[]driverValue{"a@example.com", "VIP"})
 
 		recorder := h.do(h.srv.handleForumPosts, http.MethodGet, "/api/forum/posts", "", "", false)
 		covWantStatus(t, recorder, http.StatusOK)

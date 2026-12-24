@@ -103,6 +103,29 @@ function copyForumRuntimeAssets(): Plugin {
   };
 }
 
+/**
+ * 把前端版本寫進 dist/frontend-version.json。
+ *
+ * Android 端的前台 OTA 更新器用這個檔案判斷「目前快取的前台是哪一版」，
+ * 只有 GitHub Release 的版本比它新時才會下載新的 frontend-dist.zip。
+ * 版本來源是 package.json，與 frontend-v* 標籤由發佈流程驗證一致。
+ */
+function emitFrontendVersion(): Plugin {
+  return {
+    name: 'emit-frontend-version',
+    generateBundle() {
+      const pkg = JSON.parse(readFileSync(resolve(projectRoot, 'package.json'), 'utf8')) as {
+        version: string;
+      };
+      this.emitFile({
+        type: 'asset',
+        fileName: 'frontend-version.json',
+        source: JSON.stringify({ version: pkg.version }) + '\n',
+      });
+    },
+  };
+}
+
 /*
  * 入口仍是十六個 HTML 檔，不是單一 SPA。
  *
@@ -189,6 +212,7 @@ export default defineConfig({
   plugins: [
     react(),
     copyForumRuntimeAssets(),
+    emitFrontendVersion(),
     javascriptObfuscator({
       apply: 'build',
       include: isAppSourceModule,
@@ -219,6 +243,8 @@ export default defineConfig({
         forumLogin: 'forum-login.html',
         forumNew: 'forum-new.html',
         forumProfile: 'forum-profile.html',
+        forumSettings: 'forum-settings.html',
+        forumSearch: 'forum-search.html',
         forumOthersProfile: 'forum-others-profile.html',
         forumFollowing: 'forum-following.html',
         forumBookmarks: 'forum-bookmarks.html',

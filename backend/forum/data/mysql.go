@@ -21,6 +21,7 @@ Package data 負責 MySQL 連線的建立與 schema 遷移。
 	forum_user_tag_assignments   使用者與標籤的多對多關聯
 	forum_follows                追蹤關聯，以 (follower_email, target_email) 複合主鍵表示「一人追一人一次」
 	forum_post_bookmarks         收藏關聯，以 (post_id, author_email) 複合主鍵表示「一人一文一收藏」
+	forum_post_reposts           轉發關聯，以 (post_id, author_email) 複合主鍵表示「一人一文一轉發」（第 42 步）
 	forum_media                  上傳檔案的所有權紀錄，以檔名為主鍵（檔名是檔案伺服器上的鍵）
 	                             （第 33 步；「刪除自己的圖片」與「換圖」的授權依據）
 	forum_media_deletions        待刪除的圖片檔名佇列（第 37 步；與貼文硬刪同一個交易寫入，失敗可重試）
@@ -1653,6 +1654,32 @@ func MigrateMySQL(db *sql.DB) error {
 		return err
 	}
 
+	// 第 42 步：轉發（repost）。形狀與 forum_post_likes / forum_post_bookmarks
+	// 相同：複合主鍵 (post_id, author_email) 天然去重，created_at 供未來排序；
+	// 轉發數是公開計數（與按讚相同），因此不需要額外欄位快取。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS forum_post_reposts (
+			post_id BIGINT NOT NULL,
+			author_email VARCHAR(255) NOT NULL,
+			created_at DATETIME NOT NULL,
+			PRIMARY KEY (post_id, author_email),
+			KEY idx_forum_post_reposts_author (author_email, created_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+	`); err != nil {
+		return fmt.Errorf("建立 forum_post_reposts: %w", err)
+	}
+
+	// 第 43 步：引用貼文。quoted_post_id = 0 代表一般貼文；非 0 時指向
+	// forum_posts.id（無外鍵，與留言的 post_id 同一種應用層完整性）。
+	// 被引用的貼文軟刪除後，讀取端不再回傳其內容（見 loadForumQuotedPosts），
+	// 因此不需要在刪除時清掉引用欄位。
+	if err := addColumnIfNotExists(db, "forum_posts", "quoted_post_id", "BIGINT NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := addIndexIfNotExists(db, "forum_posts", "idx_forum_posts_quoted", "quoted_post_id"); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -1874,6 +1901,7 @@ var snowflakeIDTables = []snowflakeIDTable{
 			{table: "forum_post_likes", column: "post_id"},
 			{table: "forum_post_comments", column: "post_id"},
 			{table: "forum_post_bookmarks", column: "post_id"},
+			{table: "forum_post_reposts", column: "post_id"},
 			{table: "forum_notifications", column: "post_id"},
 			{table: "forum_reports", column: "target_id", where: "target_type = 'post'"},
 			{table: "forum_admin_actions", column: "target_id", where: "target_type = 'post'", text: true},

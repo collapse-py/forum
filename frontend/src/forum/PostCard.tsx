@@ -12,7 +12,7 @@
  * 顯示與隱藏一律用 hidden 或 class。
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { formatDateTime, text } from '../core';
 import { tr, t } from '../i18n';
@@ -45,6 +45,45 @@ export function postPermalink(postId: number): string {
   return `${window.location.origin}/forum/post/${postId}`;
 }
 
+const HASHTAG_PATTERN = /#([\p{L}\p{N}_]{1,50})/gu;
+
+/**
+ * 把內文裡的 hashtag 變成連到搜尋頁的連結。
+ *
+ * 不用 dangerouslySetInnerHTML：後端回傳的內容是使用者輸入，拆成 React 文字
+ * 節點與 <a> 才能保證任何 HTML 都只會被當成純文字顯示。
+ */
+function renderPostContent(content: string): ReactNode {
+  const value = text(content);
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  HASHTAG_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null = HASHTAG_PATTERN.exec(value);
+  while (match !== null) {
+    const start = match.index;
+    const tag = match[1] ?? '';
+    const previous = start > 0 ? value[start - 1] ?? '' : '';
+    if (previous !== '' && /[\p{L}\p{N}_]/u.test(previous)) {
+      match = HASHTAG_PATTERN.exec(value);
+      continue;
+    }
+    if (start > lastIndex) nodes.push(value.slice(lastIndex, start));
+    nodes.push(
+      <a
+        key={`${start}-${tag}`}
+        className="hashtag-link"
+        href={`/forum?q=${encodeURIComponent('#' + tag)}`}
+      >
+        #{tag}
+      </a>,
+    );
+    lastIndex = start + match[0].length;
+    match = HASHTAG_PATTERN.exec(value);
+  }
+  if (lastIndex < value.length) nodes.push(value.slice(lastIndex));
+  return nodes.length === 0 ? value : nodes;
+}
+
 export interface PostCardProps {
   post: ForumPost;
   canInteract: boolean;
@@ -61,6 +100,8 @@ export interface PostCardProps {
    * 它），而那是頁面層才知道的事。
    */
   onBookmark: (post: ForumPost) => void;
+  /** 轉發／取消轉發。成功後由頁面 patch 列表，PostCard 只負責觸發。 */
+  onRepost: (post: ForumPost) => Promise<void> | void;
   onDelete?: ((post: ForumPost) => Promise<void>) | undefined;
   /**
    * 儲存編輯後的貼文本文（必填，理由見 PostCard 檔內「就地編輯」的說明）。
@@ -90,7 +131,7 @@ export interface PostCardProps {
   onFollowChanged?: ((userKey: string, following: boolean) => void) | undefined;
 }
 
-export function PostCard({ post, canInteract, comments, report, follow, onLike, onBookmark, onDelete, onUpdate, onRequireLogin, onFollowChanged }: PostCardProps) {
+export function PostCard({ post, canInteract, comments, report, follow, onLike, onBookmark, onRepost, onDelete, onUpdate, onRequireLogin, onFollowChanged }: PostCardProps) {
   const state = comments.get(post.id);
   const listRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -103,6 +144,7 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [reposting, setReposting] = useState(false);
   /*
    * 附圖的變更意圖（三態，見 useFeed 的 PostImageChange）。
    *
@@ -296,6 +338,16 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
     })();
   };
 
+  const handleRepostClick = () => {
+    if (!canInteract) {
+      onRequireLogin();
+      return;
+    }
+    if (reposting) return;
+    setReposting(true);
+    void Promise.resolve(onRepost(post)).finally(() => setReposting(false));
+  };
+
   /*
    * ⋯ 選單裡有哪幾項，是「這張卡現在能做什麼」的直接呈現，因此清單在這裡
    * 組出來而不是散在 JSX 的條件裡：三個條件（能不能互動、是不是自己的、
@@ -428,6 +480,9 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
               <a className="post-menu__item" href={postPermalink(post.id)}>
                 {t('post.permalink')}
               </a>
+              <a className="post-menu__item" href={`/forum/new?quote=${post.id}`}>
+                {t('post.quote')}
+              </a>
               {menuActions.map((action) => (
                 <button
                   key={action.value}
@@ -528,8 +583,27 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
           </div>
         </form>
       ) : (
-        <p>{text(post.content)}</p>
+        <p>{renderPostContent(post.content)}</p>
       )}
+
+      {!editing && post.quotedPost ? (
+        <a className="quoted-post" href={`/forum/post/${post.quotedPost.id}`}>
+          <span className="quoted-post__head">
+            <strong className="quoted-post__author">{text(post.quotedPost.author)}</strong>
+            {post.quotedPost.createdAt ? <time>{formatDateTime(post.quotedPost.createdAt)}</time> : null}
+          </span>
+          <span className="quoted-post__content">{text(post.quotedPost.content)}</span>
+          {post.quotedPost.imageUrl ? (
+            <img
+              className="quoted-post__image"
+              src={post.quotedPost.imageUrl}
+              alt={t('post.imageAlt')}
+              loading="lazy"
+              decoding="async"
+            />
+          ) : null}
+        </a>
+      ) : null}
 
       {/*
         編輯中不畫大圖：編輯列已經有同一張圖的預覽，而兩份同時出現會讓
@@ -544,7 +618,6 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
             const el = imageScrollRef.current;
             if (!el) return;
             dragState.current = { startX: e.pageX - el.offsetLeft, scrollLeft: el.scrollLeft, active: true };
-            el.style.cursor = 'grabbing';
           }}
           onMouseMove={(e) => {
             const el = imageScrollRef.current;
@@ -555,16 +628,11 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
             el.scrollLeft = dragState.current.scrollLeft - walk;
           }}
           onMouseUp={() => {
-            const el = imageScrollRef.current;
-            if (el) el.style.cursor = 'grab';
             dragState.current.active = false;
           }}
           onMouseLeave={() => {
-            const el = imageScrollRef.current;
-            if (el) el.style.cursor = 'grab';
             dragState.current.active = false;
           }}
-          style={{ cursor: 'grab' }}
         >
           {(post.imageUrls && post.imageUrls.length ? post.imageUrls : (post.imageUrl ? [post.imageUrl] : [])).map((url, idx) => (
             <img key={idx} className="post-image" src={url} alt={t('post.imageAlt')} loading="lazy" decoding="async" draggable={false} />
@@ -600,6 +668,17 @@ export function PostCard({ post, canInteract, comments, report, follow, onLike, 
         >
           <CommentIcon />
           <span className="post-comment-count">{post.commentCount || 0}</span>
+        </button>
+        <button
+          className={`post-repost-button${post.reposted ? ' reposted' : ''}`}
+          type="button"
+          aria-label={post.reposted ? t('post.unrepost') : t('post.repost')}
+          aria-pressed={!!post.reposted}
+          disabled={reposting}
+          onClick={handleRepostClick}
+        >
+          <RepostIcon reposted={!!post.reposted} />
+          <span className="post-repost-count">{post.repostCount || 0}</span>
         </button>
         {/*
           收藏鈕排在留言鈕之後：它與按讚是同一種「改變我與這篇的關係」的
@@ -1088,6 +1167,34 @@ function CommentIcon() {
     >
       <title>{t('post.reply')}</title>
       <path d="M20.656 17.008a9.993 9.993 0 1 0-3.59 3.615L22 22Z" />
+    </svg>
+  );
+}
+
+/*
+ * 轉發圖示：兩支箭頭首尾相接。已轉發時改用實心綠，與 X 的視覺語彙一致。
+ */
+function RepostIcon({ reposted }: { reposted: boolean }) {
+  const label = reposted ? t('post.unrepost') : t('post.repost');
+  return (
+    <svg
+      className="post-repost-icon"
+      aria-label={label}
+      fill="none"
+      height={24}
+      role="img"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={2}
+      viewBox="0 0 24 24"
+      width={24}
+    >
+      <title>{label}</title>
+      <path d="M17 2l4 4-4 4" />
+      <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+      <path d="M7 22l-4-4 4-4" />
+      <path d="M21 13v1a4 4 0 0 1-4 4H3" />
     </svg>
   );
 }

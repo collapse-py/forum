@@ -54,6 +54,7 @@ Copy-Item files_server\config.conf.example  files_server\config.conf
 | `RATE_LIMIT_UPLOAD_REQUESTS` / `RATE_LIMIT_UPLOAD_WINDOW_SECONDS` | `5` / `60` | 圖片上傳（最貴，額度最緊） |
 | `RATE_LIMIT_AUTH_REQUESTS` / `RATE_LIMIT_AUTH_WINDOW_SECONDS` | `10` / `60` | OAuth 端點，含所有 method |
 | `RATE_LIMIT_READ_REQUESTS` / `RATE_LIMIT_READ_WINDOW_SECONDS` | `60` / `60` | 分頁型 GET（動態、搜尋、留言、各種清單）。擋掉「一頁一頁拉到底」的轟炸 |
+| `API_ENCRYPTION_MODE` | `optional` | API 應用層加密：`optional`（同時接受明文與加密）、`required`（`/api/*` 未加密回 426）、`off`（停用）。詳見 [`API.md`](API.md#api-應用層加密) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | |
 | `GOOGLE_REDIRECT_URL` | — | 必須與 Google Cloud Console 逐字相符 |
 | `ALLOWED_ADMIN_EMAIL` | 空 | 逗號分隔。載入與比對**雙邊**都做 TrimSpace + ToLower |

@@ -123,6 +123,8 @@ var frontendShellFiles = []string{
 	"forum-login.html",
 	"forum-new.html",
 	"forum-profile.html",
+	"forum-settings.html",
+	"forum-search.html",
 	"forum-others-profile.html",
 	"forum-following.html",
 	"forum-notifications.html",

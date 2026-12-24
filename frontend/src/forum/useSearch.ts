@@ -7,8 +7,8 @@
  *   - useFeed  負責「依時間新到舊的動態」，含無限捲動與 token 釋放。
  *   - useSearch 負責「依關鍵字」，結果是分頁的，且有引擎（ES / MySQL）這個
  *     useFeed 不存在的狀態。
- * FeedPage 依「有沒有輸入關鍵字」決定畫哪一個，因此兩者可以各自保持簡單，
- * 不必在同一個 hook 裡塞兩種互斥的分頁語意。
+ * SearchPage 依「有沒有輸入關鍵字」決定畫引導或結果，因此兩者可以各自保持
+ * 簡單，不必在同一個 hook 裡塞兩種互斥的分頁語意。
  *
  * 後端在 ES 不可用時會降級成 MySQL 的逐字比對，並以 engine 欄位告知；
  * 這裡原樣保留這個值，讓頁面能把「結果是降級模式」講出來，而不是讓使用者
@@ -214,7 +214,7 @@ export function useSearch(): SearchController {
   const submit = useCallback(
     (query: string) => {
       const next = query.trim();
-      // 空白關鍵字等同「回到動態」：清空搜尋狀態，並讓任何在途請求失效。
+      // 空白關鍵字等同「清除搜尋」：回到引導狀態，並讓任何在途請求失效。
       if (next === '') {
         abortRef.current?.abort();
         requestIdRef.current++;
@@ -262,8 +262,8 @@ export function useSearch(): SearchController {
   const remove = useCallback((postId: number) => {
     /*
      * 分頁位置與總數的調整放在 updater 之外（理由見 itemsRef 的說明）。
-     * 「這篇還在結果裡嗎」也在外面判斷：同一個頁面可能同時掛著動態與搜尋
-     * 兩份列表，刪掉只在搜尋結果裡的那一篇時，動態的 offset 不該被扣。
+     * 「這篇還在結果裡嗎」也在外面判斷：刪掉不在這份結果裡的貼文時，
+     * offset 與總數都不該被扣。
      */
     if (!itemsRef.current.some((post) => post.id === postId)) return;
     // 立刻從鏡像移除：同一個 tick 內重複呼叫（例如連點）才不會扣兩次。

@@ -152,6 +152,18 @@ export interface AdminPost {
   [key: string]: unknown;
 }
 
+/** 貼文內嵌的被引用貼文摘要（forumPost.quotedPost）。 */
+export interface ForumQuotedPost {
+  id: number;
+  author?: string;
+  authorKey?: string;
+  authorAvatar?: string;
+  content: string;
+  createdAt?: string;
+  imageUrl?: string;
+  [key: string]: unknown;
+}
+
 /* ==========================================================================
    檢舉
    ========================================================================== */
@@ -721,6 +733,12 @@ export interface ForumPost {
   edited?: boolean;
   likeCount?: number;
   commentCount?: number;
+  /** 轉發總數；後端恆定回傳。 */
+  repostCount?: number;
+  /** 目前登入者是否已轉發；未登入時為 false。 */
+  reposted?: boolean;
+  /** 被引用的貼文摘要；未引用或原貼文已刪除時省略。 */
+  quotedPost?: ForumQuotedPost;
   /**
    * 所屬的分類；未分類時省略（後端用 omitempty）。
    *
@@ -833,6 +851,24 @@ export interface ForumProfile {
   following?: boolean;
 }
 
+/**
+ * GET /api/forum/profile/stats 的回應。
+ *
+ * 只回目前登入者自己的彙總數字；authorKey 是公開個人頁的連結識別碼，
+ * 讓前端可以分享自己的公開頁而不必另外查一次 /api/check。
+ */
+export interface ForumProfileStats {
+  authorKey: string;
+  joinedAt?: string;
+  postsCount: number;
+  likesReceived: number;
+  repostsReceived: number;
+  followingCount: number;
+  followersCount: number;
+  bookmarksCount: number;
+  unreadNotifications: number;
+}
+
 /* ==========================================================================
    追蹤
    ========================================================================== */
@@ -886,6 +922,23 @@ export interface UploadResponse {
 export interface LikeResponse {
   liked?: boolean;
   count?: number;
+}
+
+/** POST /api/forum/posts/:id/repost */
+export interface RepostResponse {
+  reposted?: boolean;
+  count?: number;
+}
+
+/** GET /api/forum/trending 的單一熱門標籤。 */
+export interface TrendingTag {
+  tag: string;
+  count: number;
+}
+
+/** GET /api/forum/trending */
+export interface TrendingResponse {
+  items: TrendingTag[];
 }
 
 /**

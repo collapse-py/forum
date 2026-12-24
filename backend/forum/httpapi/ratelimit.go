@@ -12,11 +12,13 @@ package httpapi
   - 本檔案的做法是替每個用戶端保存「最近 window 內各次請求的時間戳」，
     每次請求先剔除 cutoff 之前的紀錄，再看剩餘筆數是否已達 limit。
     優點是判定精確（無邊界突發）、不需要浮點運算；代價是每個用戶端要保存
-    最多 limit 筆時間戳，且每次判定是 O(limit)。
+    最多 limit 筆時間戳。判定本身以環狀佇列實作（見 ringBuffer），
+    剔除與追加都是 O(1) 均攤，不再隨 limit 線性成長。
   - 預設 limit 只有 10，因此這個代價在實務上非常小。
 
 資料結構與併發安全
-  - hits 是 map[key][]time.Time，key 為用戶端識別值，slice 依時間由舊到新排列。
+  - hits 是 map[key]*ringBuffer，key 為用戶端識別值，環內的時間戳依時間
+    由舊到新排列（head 指向最舊、尚未被覆寫的那一格）。
   - Allow 對同一個 key 做「剔除 → 計數 → 追加」三個步驟，這是一個不可分割的
     讀取‑修改‑寫入。若沒有鎖，兩個同時進來的請求可能都讀到尚未達上限的長度
     而同時被放行，限流就被繞過了。因此 mu 涵蓋整個判定區段。
@@ -27,14 +29,14 @@ package httpapi
     放進 Redis，但那會讓每個請求多一次網路往返，與本檔案「純記憶體」的
     取捨相反。
 
-記憶體無上限成長的風險與緩解
+記憶體成長的風險與緩解
   - hits 本身若沒有淘汰機制，map 的項目永遠不會被刪除：某個 key 的時間戳會在
     window 過去後被剔除並縮回 0 筆，但「key → 空 slice」這個項目本身還在。
     長時間執行、且持續接觸大量不同來源位址的話（例如公開入口被爬蟲掃過），
     map 會持續成長。這對論壇這類公開入口尤其明顯，因為 clientIP 優先採信
     X-Forwarded-For —— 見 clientIP 內的說明。
   - 緩解方式是 Cleanup：定期掃描並刪除已無資料的項目。它同時把仍然有效的
-    slice 就地縮短，讓 map 的值不會長期停在過期內容上。
+    環就地剔除過期紀錄，讓 map 的值不會長期停在過期內容上。
   - 由 StartCleanup 以背景 goroutine 定期呼叫；interval 由呼叫端決定，
     通常設為與 window 同級的時間尺度即可（每分鐘掃一次對應一分鐘的視窗）。
   - 殘餘風險：攻擊者若能旋轉來源位址，仍可以在一次掃描間隔內塞入大量新 key。
@@ -79,9 +81,11 @@ import (
 //	mu     保護 hits 與 allowed/blocked 計數的鎖。鎖定範圍是 Allow 與 Cleanup
 //	       中「剔除過期 → 計數 → 追加」的整段，不可只鎖其中一步，否則會出現
 //	       同時放行超過上限的情形。
-//	hits   用戶端 key 到「最近 window 內各次請求時間戳」的對應，slice 依
-//	       時間由舊到新排列。剔除時複用同一個底層陣列（times[:0]），因此
-//	       每次請求不會造成新的配置。
+//	hits   用戶端 key 到「最近 window 內各次請求時間戳」的對應，值是一個
+//	       ringBuffer：固定容量的環狀佇列，依時間由舊到新排列（tail 指向最舊）。
+//	       追加覆寫最舊的格子、剔除只移動 head，兩者在均攤下都是 O(1)，
+//	       不會像 slice 版本那樣每次剔除都複製視窗內所有時間戳。
+//	       容量按需增長且上限為 limit（見 ringBuffer 的說明）。
 //	limit  單一視窗內允許的最大請求數。
 //	window 滑動視窗的長度。
 //	now    取當前時間的函式，建構後固定指向 time.Now，除非測試以 setClock 換掉。
@@ -92,10 +96,10 @@ import (
 //
 // limit、window 與 now 三個欄位在建構後皆不再變更（setClock 僅限測試使用），
 // 可安全地被多個 goroutine 併發讀取。hits、allowed/blocked 與 mu 則由所有
-// 存取路徑的鎖保護。
+// 存取路徑的鎖保護（ring 的內容也一律在鎖內存取）。
 type RateLimiter struct {
 	mu      sync.Mutex
-	hits    map[string][]time.Time
+	hits    map[string]*ringBuffer
 	allowed uint64
 	blocked uint64
 	limit   int
@@ -169,7 +173,7 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 		window = time.Minute
 	}
 	return &RateLimiter{
-		hits:   make(map[string][]time.Time),
+		hits:   make(map[string]*ringBuffer),
 		limit:  limit,
 		window: window,
 		// 明確指定 time.Now 而非留 nil：Allow 與 Cleanup 會無條件呼叫 rl.now()，
@@ -209,7 +213,8 @@ func (rl *RateLimiter) setClock(now func() time.Time) {
 //     時間，也就是呼叫端最快可以再次嘗試的時刻。它是精確值而非上限估計，
 //     因為滑動視窗的判定完全由最老的那筆決定。
 //
-// 時間複雜度 O(該用戶端在視窗內的紀錄數)，上限為 limit。
+// 時間複雜度 O(1) 均攤：剔除（advanceRing）與追加（push）都只移動指標、
+// 寫一個格子，不再掃描整個視窗（見 ringBuffer 的說明）。
 // 副作用：會寫入 hits，必須在持有 mu 的情況下呼叫（此方法自行加鎖）。
 func (rl *RateLimiter) Allow(key string) (bool, time.Duration) {
 	now := rl.now()
@@ -222,39 +227,45 @@ func (rl *RateLimiter) Allow(key string) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	times := rl.hits[key]
-	kept := pruneExpired(times, cutoff)
-	// 達到上限就拒絕。仍須把剔除後的 slice 寫回：否則 map 裡會一直留著
-	// 過期紀錄，既重複掃描又佔用記憶體。
-	if len(kept) >= rl.limit {
-		rl.hits[key] = kept
-		// kept[0] 必然存在：len(kept) >= rl.limit 且 rl.limit 至少為 1
+	ring := rl.hits[key]
+	if ring == nil {
+		// 環的容量按需增長、上限為 limit，因此 limit 很大（例如 60000）時
+		// 不會在第一個請求就配一大塊。
+		ring = newRing(rl.limit)
+		rl.hits[key] = ring
+	}
+	ring.advanceRing(cutoff)
+	// 達到上限就拒絕。被拒絕的請求不寫入時間戳，因此不會延長封鎖時間 ——
+	// 使用者最多等最老的紀錄滑出視窗就可再次通過，不會因持續重試而被
+	// 永久鎖住。
+	if ring.count >= rl.limit {
+		// ring.buf[head] 必然存在：len >= limit 且 limit 至少為 1
 		//（NewRateLimiter 已兜底）。留一個防禦性分支只是避免日後有人放寬
 		// limit 的下限時在這裡 panic。
-		if len(kept) == 0 {
+		if ring.count == 0 {
 			rl.blocked++
 			return false, rl.window
 		}
 		// 最早滑出視窗的時刻 = 最老一筆記錄 + window。減去 now 就是還要等多久。
-		// 這個差值恆為正：kept 裡每一筆都滿足 ts.After(cutoff)，而 cutoff = now - window。
+		// 這個差值恆為正：ring 裡每一筆都滿足 ts.After(cutoff)，
+		// 而 cutoff = now - window。
+		oldest := ring.buf[ring.head]
 		rl.blocked++
-		return false, kept[0].Add(rl.window).Sub(now)
+		return false, oldest.Add(rl.window).Sub(now)
 	}
-	// 通過時才追加本次時間戳。被拒絕的請求不記錄，因此不會延長封鎖時間 ——
-	// 使用者最多等過最早的紀錄滑出視窗就可再次通過，不會因持續重試而被
-	// 永久鎖住。
-	rl.hits[key] = append(kept, now)
+	// 通過時才追加本次時間戳。
+	ring.push(now)
 	rl.allowed++
 	return true, 0
 }
 
-// Cleanup 移除所有已無視窗內紀錄的 key，並就地縮短仍有資料的 slice。
+// Cleanup 移除所有已無視窗內紀錄的 key，並就地剔除仍有資料的環裡過期的紀錄。
 // 回傳被刪除的項目數，供呼叫端記錄日誌或讓測試斷言。
 //
-// 之所以需要它：Allow 只會把某個 key 的 slice 縮到空，卻不會把 key 從 map 刪掉。
+// 之所以需要它：Allow 只會把某個 key 的環剔到空，卻不會把 key 從 map 刪掉。
 // 對一個長期運作、面對不斷輪替來源位址的公開入口，這會讓 map 只增不減。
 //
-// 整段掃描都在鎖內，期間會阻擋所有 Allow。單一 key 的 slice 最多 limit 筆
+// 整段掃描都在鎖內，期間會阻擋所有 Allow。單一 key 的環最多 limit 筆
 // （預設 10），因此總成本是 O(len(hits) × limit)；interval 設成與 window
 // 同級（一分鐘量級）時，這段停滯遠小於兩次請求之間的自然間隔。
 func (rl *RateLimiter) Cleanup() int {
@@ -267,21 +278,105 @@ func (rl *RateLimiter) Cleanup() int {
 	removed := 0
 	// 迭代中刪除 map 的項目是 Go 明文允許的：被刪掉的 key 不會再被後續迭代
 	// 取出，因此不需要另外收集要刪的清單。
-	for key, times := range rl.hits {
-		kept := pruneExpired(times, cutoff)
-		if len(kept) == 0 {
+	for key, ring := range rl.hits {
+		ring.advanceRing(cutoff)
+		if ring.count == 0 {
 			delete(rl.hits, key)
 			removed++
-			continue
-		}
-		// 只有真的縮短過才寫回，否則每次掃描都會無謂地產生一次 map 賦值。
-		// 判斷方式是比較長度：pruneExpired 只做就地搬移，長度不變代表
-		// 沒有任何元素被剔除。
-		if len(kept) != len(times) {
-			rl.hits[key] = kept
 		}
 	}
 	return removed
+}
+
+// ringBuffer 是滑動視窗日誌的環狀佇列（circular queue）實作：
+// buf 是底層陣列，head 指向「最舊且仍未被覆寫」的那一格，len 是目前有效的
+// 時間戳數，max 是容量上限（= RateLimiter.limit，見下）。元素依寫入順序排列
+// （時間單調遞增），因此最舊的一筆恆在 buf[head]，覆寫 head 即淘汰最舊的紀錄。
+//
+// 為什麼不用 slice：slice 版的剔除（pruneExpired）每次請求都複製視窗內所有
+// 時間戳，是 O(limit) 的鎖內工作；limit 大時（讀取限流可設到 60000）高 QPS
+// 下會在鎖裡做大量搬移。環的剔除與追加都只移動指標、寫一個格子，
+// 均攤 O(1)，且底層陣列只在按需增長時重新配置。
+//
+// 容量策略：newRing 不依 limit 預先配置（limit 可能很大，而冷啟動時視窗內
+// 通常只有少數幾筆），而是由小容量按需增長 —— 每次擴為兩倍，但以 limit 封頂，
+// 因此 limit 很大時記憶體仍隨「實際使用量」而非 limit 成長。環滿（len == max）
+// 時 push 直接覆寫 head（最舊的一筆被新一筆取代）；呼叫端保證只在
+// len < limit 時 push，因此覆寫一次最多發生一格。
+//
+// 併發安全：與 RateLimiter 的其餘欄位相同，一律在 mu 之下存取，環本身不帶鎖。
+type ringBuffer struct {
+	buf   []time.Time
+	head  int
+	count int
+	max   int
+}
+
+// ringInitialCapacity 是新環的起始容量。取 4 而不是 1：讓最開始的幾次請求
+// 不用立刻增長；固定取小而不依 limit 配置，則是讓 limit 很大時記憶體跟隨
+// 實際使用量成長（見 ringBuffer 的容量策略）。
+const ringInitialCapacity = 4
+
+// newRing 建立一個空環，max 為容量上限（呼叫端傳 RateLimiter.limit）。
+// 底層陣列延遲到第一次 push 時才配置：冷啟動不付出配置成本。
+func newRing(max int) *ringBuffer {
+	return &ringBuffer{max: max}
+}
+
+// push 追加一個時間戳。呼叫端必須先 advanceRing 且保證 count < max。
+func (r *ringBuffer) push(ts time.Time) {
+	if r.buf == nil {
+		initial := ringInitialCapacity
+		if initial > r.max {
+			initial = r.max
+		}
+		if initial < 1 {
+			initial = 1
+		}
+		r.buf = make([]time.Time, initial)
+	}
+	if r.count == len(r.buf) {
+		if len(r.buf) < r.max {
+			r.grow()
+		} else {
+			r.buf[r.head] = ts
+			r.head = (r.head + 1) % len(r.buf)
+			return
+		}
+	}
+	tail := (r.head + r.count) % len(r.buf)
+	r.buf[tail] = ts
+	r.count++
+}
+
+// grow 把底層陣列容量加倍，以 max 封頂：min(目前容量 × 2, max)。
+// 既有的元素依新舊順序搬進新的陣列，head 恆為 0。
+func (r *ringBuffer) grow() {
+	want := len(r.buf) * 2
+	if want > r.max {
+		want = r.max
+	}
+	if want < 1 {
+		want = 1
+	}
+	next := make([]time.Time, want)
+	for i := 0; i < r.count; i++ {
+		next[i] = r.buf[(r.head+i)%len(r.buf)]
+	}
+	r.buf = next
+	r.head = 0
+}
+
+// advanceRing 把 head 之前所有不晚於 cutoff 的紀錄剔除。
+func (r *ringBuffer) advanceRing(cutoff time.Time) {
+	for r.count > 0 && !r.buf[r.head].After(cutoff) {
+		r.buf[r.head] = time.Time{}
+		r.head = (r.head + 1) % len(r.buf)
+		r.count--
+	}
+	if r.count == 0 {
+		r.head = 0
+	}
 }
 
 // StartCleanup 以背景 goroutine 定期呼叫 Cleanup，直到 ctx 被取消。

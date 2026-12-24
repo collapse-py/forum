@@ -86,6 +86,7 @@ var requiredTables = []string{
 	"forum_media",
 	"forum_media_deletions",
 	"forum_post_bookmarks",
+	"forum_post_reposts",
 	"forum_daily_stats",
 	"forum_push_tokens",
 	"forum_categories",

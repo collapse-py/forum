@@ -66,17 +66,17 @@ func covProfileJSONMap(t *testing.T, recorder *httptest.ResponseRecorder) map[st
 // covProfilePostCols 必須與 forumPostProjection 的欄位順序一致。
 func covProfilePostCols() []string {
 	return []string{
-		"id", "author_email", "author_avatar", "content", "created_at", "image_url",
+		"id", "author_email", "author_avatar", "author_nickname", "content", "created_at", "image_url",
 		"pinned", "updated_at", "like_count", "comment_count", "liked_by_me", "bookmarked_by_me",
-		"category_id", "category_slug", "category_name",
+		"repost_count", "reposted_by_me", "category_id", "category_slug", "category_name", "quoted_post_id",
 	}
 }
 
 func covProfilePostRow(id int64, email, content, imageURL string) []driverValue {
 	return []driverValue{
-		id, email, nil, content, time.Now(), imageURL,
+		id, email, nil, nil, content, time.Now(), imageURL,
 		int64(0), nil, int64(2), int64(3), int64(0), int64(0),
-		int64(0), nil, nil,
+		int64(0), int64(0), int64(0), nil, nil, int64(0),
 	}
 }
 
@@ -545,7 +545,8 @@ func TestCovForumProfilePublicPosts(t *testing.T) {
 		h.rows("SELECT author_email FROM forum_profiles WHERE public_key_hmac = ? OR public_key = ? LIMIT 1",
 			[]string{"author_email"}, []driverValue{"author@example.com"})
 		h.rows("FROM forum_posts fp", covProfilePostCols(), covProfilePostRow(7, "author@example.com", "內容", ""))
-		h.rows("FROM forum_user_tag_assignments", []string{"name"}, []driverValue{"標籤"})
+		h.rows("FROM forum_user_tag_assignments a", []string{"user_email", "name"},
+			[]driverValue{"author@example.com", "標籤"})
 
 		recorder := h.do(h.srv.handleForumPublicPosts, http.MethodGet, "/api/forum/public-posts?user="+key, "", "", false)
 		covWantStatus(t, recorder, http.StatusOK)
@@ -690,8 +691,9 @@ func TestCovForumProfileBookmarks(t *testing.T) {
 	t.Run("成功列出收藏", func(t *testing.T) {
 		h := newCovHarness(t)
 		row := covProfilePostRow(21, "someone@example.com", "收藏的文", "")
-		row[11] = int64(1) // bookmarked_by_me
+		row[12] = int64(1) // bookmarked_by_me（projection 加入 author_nickname 後位移一欄）
 		h.rows("FROM forum_posts fp", covProfilePostCols(), row)
+		h.rows("FROM forum_user_tag_assignments a", []string{"user_email", "name"})
 		recorder := h.do(h.srv.handleForumBookmarks, http.MethodGet, "/api/forum/bookmarks", "", covProfileEmail, false)
 		covWantStatus(t, recorder, http.StatusOK)
 		payload := covProfileJSONMap(t, recorder)

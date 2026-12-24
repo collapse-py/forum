@@ -214,7 +214,7 @@ export function LanguageSwitcher({ variant }: LanguageSwitcherProps) {
         aria-expanded={open}
         // 標籤說明「這是什麼」加「現在是什麼」：只寫「語言」時，讀螢幕軟體
         // 的使用者聽不出按下去會不會改變介面的語言。
-        aria-label={t('i18n.current', { name: meta.nativeName })}
+        aria-label={`${meta.badge} ${t('i18n.current', { name: meta.nativeName })}`}
         onClick={() => (open ? closeMenu(false) : setOpen(true))}
         onKeyDown={onTriggerKeyDown}
       >

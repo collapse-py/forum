@@ -10,8 +10,8 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
-import { LoginRequiredError, errorText, goToLogin, requestJSON } from '../core';
-import type { ForumProfile } from '../types';
+import { LoginRequiredError, errorText, goToLogin, requestJSON, text } from '../core';
+import type { ForumPost, ForumProfile, PostDetailResponse } from '../types';
 import { ForumGlyph } from '../icons';
 import { msg, tr, t, usePageTitle, type Message } from '../i18n';
 import { BottomNav, ForumNav, ForumShell, useAuth, usePwaInstall } from './shell';
@@ -89,6 +89,14 @@ export function NewPostPage() {
    * 可能已經被站方刪掉的分類 id，而那個 id 在送出時會被後端擋成 400。
    */
   const [categoryId, setCategoryId] = useState(0);
+  const [quoteId, setQuoteId] = useState(() => {
+    const raw = new URLSearchParams(window.location.search).get('quote');
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+  });
+  const [quotedPost, setQuotedPost] = useState<ForumPost | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState(false);
   const categories = useCategories();
   // 存 key+參數或後端回的字串，render 時才翻譯；存字串的話切換語言後這一行不會跟著
   // 換（見 runtime.ts 的「延後翻譯的訊息」）。
@@ -220,7 +228,42 @@ export function NewPostPage() {
    * 是兩個不同生命週期的東西。
    */
   const myAvatarURLs = useMemo(() => (myProfile.avatarUrl ? [myProfile.avatarUrl] : []), [myProfile.avatarUrl]);
-  useMediaTokenRelease(myAvatarURLs);
+  const quotedPostList = useMemo(() => (quotedPost ? [quotedPost] : []), [quotedPost]);
+  useMediaTokenRelease(myAvatarURLs, quotedPostList);
+
+  /* --- 引用貼文 ----------------------------------------------------------- */
+
+  useEffect(() => {
+    if (!loggedIn || quoteId <= 0) return undefined;
+    let active = true;
+    setQuoteLoading(true);
+    setQuoteError(false);
+    void (async () => {
+      try {
+        const data = await requestJSON<PostDetailResponse>(`/api/forum/posts/${quoteId}`, {
+          fallback: t('error.fallbackLoad'),
+        });
+        if (!active) return;
+        if (data?.item) setQuotedPost(data.item);
+        else setQuoteError(true);
+      } catch {
+        if (active) setQuoteError(true);
+      } finally {
+        if (active) setQuoteLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loggedIn, quoteId]);
+
+  const removeQuote = () => {
+    setQuotedPost(null);
+    setQuoteId(0);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('quote');
+    window.history.replaceState(null, '', url);
+  };
 
   /* --- 圖片 token --------------------------------------------------------- */
   const uploadedURLRef = useRef('');
@@ -277,6 +320,7 @@ export function NewPostPage() {
             // 0 是「未分類」的明確值：後端把它當成一個合法選擇（而不是「沒送」），
             // 因此這裡恆定送出，不必在兩種形狀之間切換。
             categoryId,
+            quotedPostId: quotedPost ? quotedPost.id : 0,
           },
           fallback: t('error.fallbackPublish'),
         });
@@ -351,6 +395,33 @@ export function NewPostPage() {
                 value={content}
                 onChange={(event) => setContent(event.target.value)}
               />
+              {quoteId > 0 ? (
+                quotedPost ? (
+                  <div className="quote-preview">
+                    <div className="quote-preview__head">
+                      <span className="quote-preview__label">{t('newPost.quoteLabel')}</span>
+                      <button className="ghost-button quote-preview__remove" type="button" onClick={removeQuote}>
+                        {t('newPost.quoteRemove')}
+                      </button>
+                    </div>
+                    <div className="quote-preview__author">{text(quotedPost.author)}</div>
+                    <p className="quote-preview__content">{text(quotedPost.content)}</p>
+                    {quotedPost.imageUrl ? (
+                      <img
+                        className="quote-preview__image"
+                        src={quotedPost.imageUrl}
+                        alt={t('post.imageAlt')}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : null}
+                  </div>
+                ) : quoteLoading ? (
+                  <p className="composer-note">{t('common.loading')}</p>
+                ) : quoteError ? (
+                  <p className="status error">{t('newPost.quoteUnavailable')}</p>
+                ) : null
+              ) : null}
               {/*
                * 分類。放在內文**之上**而不是之下：它是「這篇要放在哪一區」，決定了
                * 送出之後會出現在誰的動態裡，而那個決定的時間點在寫之前（寫完才選

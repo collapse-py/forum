@@ -154,8 +154,7 @@ body {
    順帶解決 flex 的另一個問題：左右兩欄吃 flex: 1 1 0 時，空間不夠會各自
    往內容下限收縮，於是右側的登入狀態文字被壓成一字一行、把整列撐高；
    grid 的 auto/1fr 混合讓右欄維持內容寬度。
-   沒有 search 插槽的頁面（其餘四個公開頁）中間欄是空的，標誌照舊靠左、
-   按鈕照舊靠右。 */
+   沒有 search 插槽的頁面中間欄是空的，標誌照舊靠左、按鈕照舊靠右。 */
 .forum-nav {
   position: sticky;
   top: 0;
@@ -206,7 +205,8 @@ body {
    的東西，加上外框會讓它和旁邊真正的動作按鈕（登入／登出／安裝）搶注意力。
    它固定放在 .nav-actions 的最前面，因此不論右側有哪些按鈕，鈴鐺永遠在
    最左邊、與登入狀態文字之間隔著 .nav-actions 的 gap。 */
-.notification-bell {
+.notification-bell,
+.nav-search-link {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -218,7 +218,8 @@ body {
   text-decoration: none;
 }
 
-.notification-bell:hover {
+.notification-bell:hover,
+.nav-search-link:hover {
   background: #f2f2f2;
 }
 
@@ -241,7 +242,8 @@ body {
   height: 1em;
 }
 
-.notification-bell .forum-glyph {
+.notification-bell .forum-glyph,
+.nav-search-link .forum-glyph {
   width: 22px;
   height: 22px;
 }
@@ -766,7 +768,7 @@ body {
   height: 25px;
 }
 
-/* 標籤單行、放不下就省略號。四個項目共用一條導覽列之後，通知的譯名在部分
+/* 標籤單行、放不下就省略號。五個項目共用一條導覽列之後，通知的譯名在部分
    語言裡很長（de 的「Benachrichtigungen」、th 的「การแจ้งเตือน」），窄機上
    難免放不下。沒有這一條時，長標籤會撐破自己的格子並把整列推出版面；有它
    就退化成「Benachrichti…」，而不是讓最左與最右兩格被螢幕邊緣切掉。
@@ -908,10 +910,15 @@ body {
   }
 
   .bottom-nav {
-    /* 28px 是三個項目的間距；底部導覽加入通知成為四個之後，窄機（360px 級）
-       上 28px 會讓長譯名放不下，因此收窄到 16px，四個項目連同省略號一起
-       擠進一行。 */
-    gap: 16px;
+    /* 加入搜尋成為五個項目之後，固定間距在窄機（360px 級）上一定會擠破；
+       改成零間距 + 每格等分（見下一條 flex: 1），長譯名由省略號收尾。 */
+    gap: 0;
+  }
+
+  .bottom-nav-item {
+    flex: 1;
+    min-width: 0;
+    padding-inline: 4px;
   }
 }
 
@@ -3311,6 +3318,730 @@ body {
   .topbar__crumb i {
     display: none;
   }
+}
+
+/* ==========================================================================
+   公開頁增強：Threads／X 風格版面、轉發、引用、熱門話題、主題切換
+   ========================================================================== */
+
+.forum-main--wide {
+  width: min(980px, 100%);
+  padding: 0 12px 24px;
+}
+
+.forum-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 640px) 280px;
+  align-items: start;
+  justify-content: center;
+  gap: 24px;
+}
+
+/* 沒有側欄內容（熱門話題為空）時收成單欄：留著空的 280px 欄位會讓 640px 的
+   貼文欄整體偏左，置中後才是使用者預期的單欄動態。 */
+.forum-layout--single {
+  grid-template-columns: minmax(0, 640px);
+}
+
+.forum-layout__main {
+  min-width: 0;
+}
+
+.forum-layout__side {
+  position: sticky;
+  top: 84px;
+  display: grid;
+  gap: 16px;
+}
+
+.trending-card {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.trending-card__title {
+  margin: 0 0 10px;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.trending-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trending-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 10px;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-decoration: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.trending-item:hover {
+  background: #f5f5f5;
+}
+
+.trending-item__rank {
+  flex: none;
+  width: 20px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.trending-item__body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trending-item__tag {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trending-item__count {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.post {
+  transition: background-color 120ms ease;
+}
+
+.post:hover {
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.post-images {
+  cursor: grab;
+}
+
+.post-images:active {
+  cursor: grabbing;
+}
+
+.hashtag-link {
+  color: #2563eb;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.hashtag-link:hover {
+  text-decoration: underline;
+}
+
+.quoted-post {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 12px 50px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--text);
+  background: #fafafa;
+  text-decoration: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.quoted-post:hover {
+  border-color: #c9c9c9;
+  background: #f5f5f5;
+}
+
+.quoted-post__head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.quoted-post__author {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quoted-post__head time {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.quoted-post__content {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.quoted-post__image {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.post-actions button.post-repost-button {
+  display: inline-flex !important;
+  align-items: center;
+  width: auto !important;
+  height: auto !important;
+  gap: 6px;
+  padding: 5px 10px !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 999px;
+  color: var(--muted);
+  background: #fff !important;
+  font-size: 14px !important;
+  line-height: 1;
+}
+
+.post-actions button.post-repost-button:hover {
+  color: var(--text);
+}
+
+.post-actions button.post-repost-button.reposted {
+  border-color: #b7e4c7 !important;
+  color: #157a45;
+  background: #f0fbf4 !important;
+}
+
+.post-actions button.post-repost-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.post-repost-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.post-repost-count {
+  min-width: 1.2em;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.feed-skeleton {
+  display: grid;
+}
+
+.skeleton-card {
+  display: flex;
+  gap: 12px;
+  padding: 18px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.skeleton-card__avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #ececec;
+}
+
+.skeleton-card__lines {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+}
+
+.skeleton-card__lines span {
+  display: block;
+  height: 10px;
+  border-radius: 999px;
+  background: #ececec;
+}
+
+.skeleton-card__lines span:nth-child(1) {
+  width: 38%;
+}
+
+.skeleton-card__lines span:nth-child(2) {
+  width: 100%;
+}
+
+.skeleton-card__lines span:nth-child(3) {
+  width: 72%;
+}
+
+.skeleton-card__avatar,
+.skeleton-card__lines span {
+  animation: forum-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes forum-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.quote-preview {
+  margin: 4px 0 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fafafa;
+}
+
+.quote-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.quote-preview__label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.quote-preview__remove {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.quote-preview__author {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.quote-preview__content {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.quote-preview__image {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  margin-top: 10px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 10px;
+  color: var(--muted);
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.theme-toggle__icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+@media (max-width: 900px) {
+  .forum-layout {
+    grid-template-columns: minmax(0, 640px);
+  }
+
+  .forum-layout__side {
+    position: static;
+  }
+
+  .theme-toggle__label {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .forum-main--wide {
+    padding: 0 0 24px;
+  }
+
+  .post p,
+  .post h2,
+  .post-images,
+  .quoted-post,
+  .post-comments,
+  .post-edit-form {
+    margin-inline-start: 0;
+  }
+
+  .post-images {
+    max-width: 100%;
+  }
+
+  .post-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-inline-start: 0;
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-card__avatar,
+  .skeleton-card__lines span {
+    animation: none;
+  }
+}
+
+/* --- 深色主題 -------------------------------------------------------------
+   html[data-theme='dark']:root 的特異性 (0,2,1) 高於各頁內嵌的 html:root
+   (0,1,1)，因此不論 Vite 把 style.css 的 <link> 移到哪裡都能覆蓋公開頁色票。
+   後臺頁面不套 data-theme，維持原本的淺色工作區。 */
+html[data-theme='dark']:root {
+  --bg: #0e1116;
+  --line: #252b36;
+  --text: #e8eaed;
+  --muted: #9aa3af;
+  --accent: #f2f3f5;
+  --profile-surface: #151a22;
+  --profile-surface-soft: #10141b;
+  --profile-border: #2b3340;
+  --profile-chip: #1c222d;
+  --profile-shadow: 0 18px 45px rgba(0, 0, 0, 0.35);
+  --profile-shadow-soft: 0 6px 20px rgba(0, 0, 0, 0.25);
+  --profile-danger: #ff7b7b;
+  --profile-danger-soft: #2a1719;
+  --profile-success: #5bd68f;
+  color-scheme: dark;
+}
+
+html[data-theme='dark'] body {
+  color: var(--text);
+  background: var(--bg);
+}
+
+html[data-theme='dark'] .forum-nav {
+  background: rgba(14, 17, 22, 0.92);
+}
+
+html[data-theme='dark'] .bottom-nav {
+  background: rgba(14, 17, 22, 0.94);
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme='dark'] .notification-bell:hover,
+html[data-theme='dark'] .nav-search-link:hover,
+html[data-theme='dark'] .more-button:hover,
+html[data-theme='dark'] .more-button[aria-expanded='true'],
+html[data-theme='dark'] .post-menu__item:hover,
+html[data-theme='dark'] .category-chip:hover,
+html[data-theme='dark'] .trending-item:hover,
+html[data-theme='dark'] .profile-entry-link:hover {
+  background: #1c222d;
+}
+
+html[data-theme='dark'] .notification-badge {
+  border-color: var(--bg);
+}
+
+html[data-theme='dark'] .login-link,
+html[data-theme='dark'] .submit-button,
+html[data-theme='dark'] .install-app-button,
+html[data-theme='dark'] .search-go,
+html[data-theme='dark'] .announce__tag,
+html[data-theme='dark'] .bottom-nav-item.nav-add .forum-glyph,
+html[data-theme='dark'] .skip-link {
+  color: #111;
+}
+
+html[data-theme='dark'] .logout-button,
+html[data-theme='dark'] .ghost-button,
+html[data-theme='dark'] .follow-button,
+html[data-theme='dark'] .theme-toggle {
+  border-color: #333b49;
+  color: var(--text);
+  background: #171c25;
+}
+
+/*
+ * 登入閘門：面板底色與 Google 按鈕在頁內樣式是淺色硬編碼，深色模式若不
+ * 覆寫，面板會維持白底而文字已換成淺色，按鈕則變成白底白字。頭像圓圈與
+ * 按鈕上的「G」標記也要一起反轉，避免淺色元素疊在淺色底上消失。
+ */
+html[data-theme='dark'] .login-gate-panel {
+  border-color: #2b3340;
+  background: #151a22;
+}
+
+html[data-theme='dark'] .login-gate-avatar {
+  color: #111;
+  background: #f2f3f5;
+}
+
+html[data-theme='dark'] .google-btn {
+  border-color: #f2f3f5;
+  color: #111;
+  background: #f2f3f5;
+}
+
+html[data-theme='dark'] .google-btn:hover {
+  border-color: #fff;
+  color: #111;
+  background: #fff;
+}
+
+html[data-theme='dark'] .google-btn__mark {
+  color: #fff;
+  background: #111;
+}
+
+/*
+ * 公開頁語言切換：淺色版的觸發鈕固定白底，但深色模式的 --text 是淺色，
+ * 會變成白底白字。這裡連下拉選單一起改成深色，與導覽列維持一致。
+ */
+html[data-theme='dark'] .lang-switch--forum .lang-switch__trigger {
+  border-color: #333b49;
+  color: var(--text);
+  background: #171c25;
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__trigger:hover,
+html[data-theme='dark'] .lang-switch--forum .lang-switch__trigger[aria-expanded='true'] {
+  border-color: #4a5568;
+  color: #fff;
+  background: #232a36;
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__caret {
+  opacity: 0.8;
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__menu {
+  border-color: #2b3340;
+  color: var(--text);
+  background: #171c25;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__item {
+  color: #c2c8d2;
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__item:hover {
+  color: #fff;
+  background: #232a36;
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__item-badge {
+  color: #8b95a7;
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__item[aria-checked='true'] {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+html[data-theme='dark'] .lang-switch--forum .lang-switch__item[aria-checked='true'] .lang-switch__item-badge {
+  color: #fff;
+}
+
+html[data-theme='dark'] .follow-button--on {
+  border-color: #3a4352;
+  color: #c2c8d2;
+  background: #232a36;
+}
+
+html[data-theme='dark'] .author-tag {
+  border-color: #333b49;
+  color: #b6bec9;
+  background: #1b212b;
+}
+
+html[data-theme='dark'] .category-badge {
+  color: #c2c8d2;
+  background: #1c222d;
+}
+
+html[data-theme='dark'] .category-badge:hover {
+  background: #252c39;
+}
+
+html[data-theme='dark'] .post p {
+  color: var(--text);
+}
+
+html[data-theme='dark'] .post:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+html[data-theme='dark'] .post-menu__panel {
+  border-color: #2b3340;
+  background: #171c25;
+}
+
+html[data-theme='dark'] .post-actions button {
+  color: #aab2be;
+}
+
+html[data-theme='dark'] .post-actions button.post-like-button,
+html[data-theme='dark'] .post-actions button.post-bookmark-button {
+  background: #171c25;
+}
+
+html[data-theme='dark'] .post-actions button.post-comment-button,
+html[data-theme='dark'] .post-actions button.post-repost-button {
+  background: #171c25 !important;
+}
+
+html[data-theme='dark'] .post-actions button.post-like-button.liked {
+  border-color: #5a2b31;
+  color: #ff7b7b;
+  background: #2a1719 !important;
+}
+
+html[data-theme='dark'] .post-actions button.post-bookmark-button.bookmarked {
+  border-color: #6b7484;
+  color: var(--text);
+  background: #232a36 !important;
+}
+
+html[data-theme='dark'] .post-actions button.post-repost-button.reposted {
+  border-color: #1f5c3a !important;
+  color: #5bd68f;
+  background: #12261b !important;
+}
+
+html[data-theme='dark'] .comment {
+  background: #171c25;
+}
+
+html[data-theme='dark'] .comment-replies .comment {
+  background: #1b212b;
+}
+
+html[data-theme='dark'] .comment-form textarea,
+html[data-theme='dark'] .search-field,
+html[data-theme='dark'] .profile-panel input,
+html[data-theme='dark'] .profile-panel textarea {
+  color: var(--text);
+  background: #12161d;
+}
+
+/*
+ * 共用表單控制項在深色模式仍沿用後臺的淺色 token；不覆寫會讓發文頁的
+ * 分類 <select> 變成淺底淺字，原生下拉選單也維持白底。
+ */
+html[data-theme='dark'] .input,
+html[data-theme='dark'] .select,
+html[data-theme='dark'] .textarea {
+  border-color: #333b49;
+  color: var(--text);
+  background: #12161d;
+}
+
+html[data-theme='dark'] .input::placeholder,
+html[data-theme='dark'] .textarea::placeholder {
+  color: #7f8a9b;
+}
+
+html[data-theme='dark'] .input:focus,
+html[data-theme='dark'] .select:focus,
+html[data-theme='dark'] .textarea:focus {
+  border-color: #6b7688;
+  background: #171c25;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme='dark'] .input option,
+html[data-theme='dark'] .select option,
+html[data-theme='dark'] .category-select option {
+  color: var(--text);
+  background: #171c25;
+}
+
+html[data-theme='dark'] .profile-page .profile-avatar-drop.is-dragging {
+  background: var(--profile-chip);
+}
+
+html[data-theme='dark'] .profile-page .profile-avatar-remove:hover {
+  background: #2a1719;
+}
+
+html[data-theme='dark'] .profile-page .profile-unsaved {
+  border-color: #6b5420;
+  color: #f6c76a;
+  background: #2a2212;
+}
+
+html[data-theme='dark'] .quoted-post,
+html[data-theme='dark'] .quote-preview,
+html[data-theme='dark'] .trending-card {
+  border-color: #2b3340;
+  background: #151a22;
+}
+
+html[data-theme='dark'] .quoted-post:hover {
+  border-color: #3a4352;
+  background: #1a202a;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme='dark'] .notification-item--unread {
+  background: #151a22;
+}
+
+html[data-theme='dark'] .skeleton-card__avatar,
+html[data-theme='dark'] .skeleton-card__lines span {
+  background: #1e2530;
+}
+
+html[data-theme='dark'] .announce {
+  background: #16233b;
+}
+
+html[data-theme='dark'] .hashtag-link {
+  color: #7aa7ff;
 }
 
 

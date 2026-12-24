@@ -34,7 +34,7 @@ import { ForumAvatar } from './ForumAvatar';
 import { PostCard } from './PostCard';
 import { BottomNav, ForumNav, ForumShell, useAuth } from './shell';
 import { useComments } from './useComments';
-import { updateForumPost, useFeed, toggleLike, toggleBookmark, type PostImageChange } from './useFeed';
+import { updateForumPost, useFeed, toggleLike, toggleBookmark, toggleRepost, type PostImageChange } from './useFeed';
 import { useFollow } from './useFollow';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 import { useReport } from './useReport';
@@ -232,6 +232,22 @@ export function OthersProfilePage() {
     [patchPost, setFail],
   );
 
+  const handleRepost = useCallback(
+    async (post: ForumPost) => {
+      try {
+        const result = await toggleRepost(post.id);
+        patchPost(post.id, { reposted: result.reposted, repostCount: result.count });
+      } catch (error) {
+        if (error instanceof LoginRequiredError) {
+          goToLogin();
+          return;
+        }
+        setFail(errorText(error, msg('error.fallbackRepost')));
+      }
+    },
+    [patchPost, setFail],
+  );
+
   /*
    * 收藏／取消收藏。與 handleLike 同一條路徑（見 FeedPage 的 handleBookmark
    * 說明）：收藏是私人的，因此沒有數量要同步。
@@ -298,6 +314,7 @@ export function OthersProfilePage() {
       follow={follow}
       onLike={handleLike}
       onBookmark={handleBookmark}
+      onRepost={handleRepost}
       onUpdate={handleUpdate}
       onRequireLogin={goToLogin}
     />

@@ -4,10 +4,30 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.webkit.WebView;
 
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private FrontendAssetStore frontendStore;
+    private FrontendUpdater frontendUpdater;
+
+    // Capacitor 在 super.load() 內建立 Bridge 並立刻 loadUrl；這裡緊接著換上
+    // 會先讀本機前台快取的 WebViewClient，再重新載入一次，確保第一個文件
+    // 請求就走本機快取，而不是先向伺服器抓一份舊／新混合的 HTML。
+    @Override
+    protected void load() {
+        super.load();
+        if (bridge == null) return;
+        frontendStore = new FrontendAssetStore(this);
+        bridge.setWebViewClient(new FrontendWebViewClient(bridge, frontendStore));
+        WebView webView = bridge.getWebView();
+        if (webView != null && bridge.getAppUrl() != null) {
+            webView.stopLoading();
+            webView.loadUrl(bridge.getAppUrl());
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -16,6 +36,11 @@ public class MainActivity extends BridgeActivity {
         // default_notification_channel_id、以及後端 forum/push/push.go 送出的
         // "forum_notifications" 一致，否則推播會掉進系統預設 channel 而無法調整。
         createNotificationChannel();
+        if (frontendStore == null) {
+            frontendStore = new FrontendAssetStore(this);
+        }
+        frontendUpdater = new FrontendUpdater(this, frontendStore);
+        frontendUpdater.checkOnce();
     }
 
     // WebView 的 cookie 預設只留在記憶體；程序被系統回收後，session cookie
@@ -35,6 +60,12 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (frontendUpdater != null) {
+            frontendUpdater.destroy();
+        }
+        if (frontendStore != null) {
+            frontendStore.destroy();
+        }
         // Activity 結束（從 recents 划掉、或系統回收）是寫入磁碟的最後機會。
         // 這裡只 flush、「不」清任何 cookie：清 cookie 是登出的職責（後端
         // /api/logout 已撤銷 Redis session），在銷毀時清掉會讓「系統關掉 App」

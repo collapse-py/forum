@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, errorMessage, requestJSON } from '../core';
 import { msg, tr, type Message } from '../i18n';
-import type { ItemsResponse, LikeResponse, BookmarkResponse, UploadResponse, ForumPost } from '../types';
+import type { ItemsResponse, LikeResponse, BookmarkResponse, RepostResponse, UploadResponse, ForumPost } from '../types';
 
 export type FeedPhase = 'loading' | 'ready' | 'failed';
 
@@ -78,6 +78,12 @@ export interface FeedOptions {
    * 翻成 true 時會自動補上第一次載入，所以呼叫端不必自己再觸發。
    */
   enabled?: boolean;
+  /**
+   * 首次載入時是否把捲動位置帶回頂端。預設 true（一般動態頁需要）；
+   * 個人頁的分頁切換傳 false —— 使用者按了「收藏」時若被拉回頁首，
+   * 會看不到自己剛切換的那一段內容。
+   */
+  resetScrollOnLoad?: boolean;
 }
 
 const DEFAULT_ENDPOINT = '/api/forum/posts';
@@ -107,7 +113,12 @@ function resetScrollForFreshFeed(): void {
   window.scrollTo(0, 0);
 }
 
-export function useFeed({ pageSize = 25, endpoint = DEFAULT_ENDPOINT, enabled = true }: FeedOptions = {}): FeedController {
+export function useFeed({
+  pageSize = 25,
+  endpoint = DEFAULT_ENDPOINT,
+  enabled = true,
+  resetScrollOnLoad = true,
+}: FeedOptions = {}): FeedController {
   const [state, setState] = useState<FeedState>(initialState);
 
   const offsetRef = useRef(0);
@@ -279,7 +290,7 @@ export function useFeed({ pageSize = 25, endpoint = DEFAULT_ENDPOINT, enabled = 
    */
   useEffect(() => {
     if (!enabled) return undefined;
-    resetScrollForFreshFeed();
+    if (resetScrollOnLoad) resetScrollForFreshFeed();
     load(true);
     return () => {
       abortRef.current?.abort();
@@ -290,7 +301,7 @@ export function useFeed({ pageSize = 25, endpoint = DEFAULT_ENDPOINT, enabled = 
         retryTimerRef.current = null;
       }
     };
-  }, [enabled, load]);
+  }, [enabled, load, resetScrollOnLoad]);
 
   const patch = useCallback((postId: number, update: Partial<ForumPost>) => {
     setState((current) => ({
@@ -357,6 +368,18 @@ export async function toggleBookmark(postId: number): Promise<boolean> {
     fallback: tr(msg('error.fallbackBookmark')),
   });
   return !!data.bookmarked;
+}
+
+/**
+ * 切換轉發。與 toggleLike 同一個契約：狀態與計數以伺服器回應為準，
+ * 呼叫端拿到之後 patch 列表，不自行猜測連點兩下的合併結果。
+ */
+export async function toggleRepost(postId: number): Promise<{ reposted: boolean; count: number }> {
+  const data = await requestJSON<RepostResponse>(`/api/forum/posts/${postId}/repost`, {
+    method: 'POST',
+    fallback: tr(msg('error.fallbackRepost')),
+  });
+  return { reposted: !!data.reposted, count: data.count || 0 };
 }
 
 /* ==========================================================================

@@ -422,20 +422,22 @@ func escapeLikePattern(value string) string {
 // （一個是分頁掃描、一個是 ID 集合），強行共用只會讓主列表多一層間接。
 // 但「回傳哪些欄位」不能各寫一份，因此 SELECT 的投影用的是 forumPostProjection
 // 這個共用常數 —— 那才是「三種來源必須回同一種欄位」這條不變條件所在的位置。
-// 真正需要共用的部分（去識別化、標籤、圖片 token）本來就已經是共用函式，
-// 結果形狀因此必然一致。
+// 真正需要共用的部分（去識別化、標籤、圖片 token）也已經收斂到同一組規則：
+// 顯示名稱來自 projection 的 author_nickname（scan 階段套好退化規則），標籤
+// 以 forumAuthorTagsBatch 一個 IN 查詢批次取回 —— 與 loadForumPosts 完全
+// 相同的 N+1 處理，結果形狀因此必然一致。
 //
 // 可見性條件也共用：forumPostVisible 讓「搜尋引擎覺得該回、但貼文已經被刪掉」
 // 的 ID 在組裝階段就被丟掉。少了它，症狀是搜尋結果的筆數比實際渲染出來的卡片
 // 多（前端收到一份對不上數字的清單），而那不會有任何錯誤。
 func (s *Server) loadForumPostsByIDs(r *http.Request, ids []int64) ([]forumPost, error) {
 	placeholders := make([]string, 0, len(ids))
-	args := make([]interface{}, 0, len(ids)+2)
-	// 使用者的 email 放在最前面，對應 SELECT 裡前兩個問號（liked_by_me 與
-	// bookmarked_by_me 的 EXISTS 子查詢）。未登入時是空字串，兩個子查詢恆為
-	// false。ResolveUser 只呼叫一次：兩處問號是同一個值。
+	args := make([]interface{}, 0, len(ids)+3)
+	// 使用者的 email 放在最前面，對應 SELECT 裡前三個問號（liked_by_me、
+	// bookmarked_by_me 與 reposted_by_me 的 EXISTS 子查詢）。未登入時是空字串，
+	// 三個子查詢恆為 false。ResolveUser 只呼叫一次：三處問號是同一個值。
 	viewer := s.sessions.ResolveUser(r)
-	args = append(args, viewer, viewer)
+	args = append(args, viewer, viewer, viewer)
 	for _, id := range ids {
 		placeholders = append(placeholders, "?")
 		args = append(args, id)
@@ -462,6 +464,10 @@ func (s *Server) loadForumPostsByIDs(r *http.Request, ids []int64) ([]forumPost,
 	indexOf := make(map[int64]int, len(ids))
 	// 圖片 token 延遲建立、整頁共用一把，理由與 listForumPosts 相同。
 	mediaToken := ""
+	// 與 loadForumPosts 相同的批次標籤策略：先收走每篇的 author_email，
+	// 掃完之後用一個 IN 查詢取回所有作者的標籤。去重與空清單不查 DB
+	// 都在 forumAuthorTagsBatch 內處理。
+	authorEmails := make([]string, 0, len(ids))
 	for rows.Next() {
 		// 欄位集合與掃描順序由 forumPostProjection 與 scanForumPostRow 決定，
 		// 這裡刻意不各寫一份 —— 見 scanForumPostRow 的說明。
@@ -496,20 +502,26 @@ func (s *Server) loadForumPostsByIDs(r *http.Request, ids []int64) ([]forumPost,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 補作者顯示名、公開識別碼與標籤。這三項都需要 per-row 查詢
-	// （最壞情況 25 篇 = 75 次往返），與 listForumPosts 承擔的 N+1 相同；
-	// 單頁筆數有 pageSizeMax 封頂，因此代價可控。識別碼走 forumAuthorKey：
-	// 搜尋結果與貼文卡必須用同一種 key，否則前端從搜尋結果連出去的個人頁
-	// 會在設了秘密的部署上查不到人（見 DeriveAuthorKey）。
+	// 收走每篇的原始 email 並補公開識別碼。顯示名稱已由 projection 的
+	// author_nickname 在 scan 階段套好（含退化規則），不再逐篇呼叫
+	// forumAuthor。識別碼走 forumAuthorKey：搜尋結果與貼文卡必須用同一種
+	// key，否則前端從搜尋結果連出去的個人頁會在設了秘密的部署上查不到人
+	// （見 DeriveAuthorKey）。
 	for index := range ordered {
-		authorEmail := ordered[index].Author
-		ordered[index].Author = s.forumAuthor(r, authorEmail)
-		ordered[index].AuthorKey = s.forumAuthorKey(authorEmail)
-		tags, err := s.forumAuthorTags(r.Context(), authorEmail)
-		if err != nil {
-			return nil, err
-		}
-		ordered[index].AuthorTags = tags
+		authorEmails = append(authorEmails, ordered[index].authorEmail)
+		ordered[index].AuthorKey = s.forumAuthorKey(ordered[index].authorEmail)
+	}
+	// 補標籤：一個 IN 查詢取代逐篇的 forumAuthorTags（N+1 的修法與
+	// loadForumPosts 相同）。
+	tagsByEmail, err := s.forumAuthorTagsBatch(r.Context(), authorEmails)
+	if err != nil {
+		return nil, err
+	}
+	for index := range ordered {
+		ordered[index].AuthorTags = tagsByEmail[ordered[index].authorEmail]
+	}
+	if mediaToken, err = s.attachQuotedPosts(r.Context(), ordered, mediaToken); err != nil {
+		return nil, err
 	}
 	// 依 ES 的相關性順序重排，並丟掉查不到的那幾筆（貼文在搜尋之後、組裝回應
 	// 之前被刪除的情況，或索引裡有 MySQL 已不存在的殘留文件）。
@@ -766,8 +778,8 @@ func (s *Server) RebuildSearchIndex(ctx context.Context) (int, error) {
 }
 
 /* ==========================================================================
-    索引與 MySQL 的對帳
-    ========================================================================== */
+   索引與 MySQL 的對帳
+   ========================================================================== */
 
 // ReconcileSearchIndex 把「索引裡有、MySQL 裡已不存在」的文件移除，回傳
 // 移除筆數。這是幽靈文件的根治機制（見 searchForumPostIDsElasticsearch 的

@@ -21,13 +21,17 @@ import { Capacitor } from '@capacitor/core';
 import { startNativeGoogleLogin } from '../native/auth';
 
 import { logout, readJSONObject } from '../core';
+import { encryptedFetch } from '../api/crypto';
 import { scheduleWebFonts } from '../fonts';
 import { ForumGlyph, type ForumGlyphName } from '../icons';
 import { LanguageSwitcher } from '../i18n/LanguageSwitcher';
 import { t } from '../i18n';
 import { initNativePush, setNativePushLoggedIn, unregisterNativePush } from '../native/push';
 import { SITE_SHORT_NAME } from '../site';
+import { getThemePreference, initTheme, setThemePreference, type ThemePreference } from '../theme';
 import { useUnreadNotifications } from './notificationStream';
+
+initTheme();
 
 /* ==========================================================================
    登入狀態
@@ -60,7 +64,7 @@ export function useAuth(): AuthState {
     void initNativePush();
     void (async () => {
       try {
-        const response = await fetch('/api/check');
+        const response = await encryptedFetch('/api/check');
         const data = await readJSONObject(response);
         if (!active) return;
         const loggedIn = !!data.ok;
@@ -222,7 +226,8 @@ export interface ForumNavProps {
   /** 顯示「檢查登入狀態」與登入／登出控制（他人個人頁刻意不顯示）。 */
   showAccount?: boolean | undefined;
   /**
-   * 導覽列中央的額外內容，目前只有首頁的搜尋欄。
+   * 導覽列中央的額外內容插槽。首頁搜尋已移除、搜尋頁的搜尋框改放在頁面
+   * 自己的頂部列，因此目前沒有頁面傳入；保留給未來需要導覽列內嵌內容的頁面。
    *
    * 刻意以「整個節點」傳入而不是把表單邏輯搬進 shell：搜尋欄的狀態（關鍵字、
    * 是否顯示取消鈕）屬於頁面，shell 只負責把它放對位置。桌面版與站名標誌
@@ -230,11 +235,24 @@ export interface ForumNavProps {
    * 不該在這裡寫 media query 以外的 JS。
    */
   search?: ReactNode | undefined;
+  /**
+   * 是否在右側動作列顯示連到搜尋頁的放大鏡。搜尋頁本身已有整條搜尋框，
+   * 設 false 可避免同一頁出現兩個搜尋入口。
+   */
+  showSearchLink?: boolean | undefined;
 }
 
 const NO_LABELS: AuthLabels = { loggedIn: '', loggedOut: '', error: '' };
 
-export function ForumNav({ auth, labels = NO_LABELS, loginReturn, install, showAccount = true, search }: ForumNavProps) {
+export function ForumNav({
+  auth,
+  labels = NO_LABELS,
+  loginReturn,
+  install,
+  showAccount = true,
+  search,
+  showSearchLink = true,
+}: ForumNavProps) {
   /*
    * 未讀通知數。只在「這一頁會顯示帳號控制」且已登入時才發請求：未登入者打
    * /api/forum/notifications/unread-count 會拿到 303，而鈴鐺不值得為它把整頁
@@ -277,6 +295,18 @@ export function ForumNav({ auth, labels = NO_LABELS, loginReturn, install, showA
         （justify-self: end），少了它這欄就不存在，導覽列的欄數會對不上。
       */}
       <div className="nav-actions">
+        {/* 搜尋入口：首頁的導覽列已經有整顆搜尋欄，其餘頁面用一顆放大鏡連到
+            獨立搜尋頁；首頁以外不必先回首頁也找得到搜尋。 */}
+        {!search && showSearchLink ? (
+          <a
+            className="nav-search-link"
+            href="/forum/search"
+            aria-label={t('bottomNav.search')}
+            title={t('bottomNav.search')}
+          >
+            <ForumGlyph name="search" />
+          </a>
+        ) : null}
         {/* 鈴鐺放在最前面：它是「有東西在等你」的提示，應該比登入狀態文字與
             動作按鈕更靠近品牌標誌一側，視覺上先被掃到。 */}
         {showAccount && auth.loggedIn ? (
@@ -317,27 +347,53 @@ export function ForumNav({ auth, labels = NO_LABELS, loginReturn, install, showA
             {t('auth.logout')}
           </button>
         ) : null}
+        <ThemeSwitcher />
         <LanguageSwitcher variant="forum" />
       </div>
     </header>
   );
 }
 
-export type ForumTab = 'home' | 'new' | 'notifications' | 'profile';
+/** 主題切換鈕：依序循環 淺色 → 深色 → 跟隨系統。 */
+function ThemeSwitcher() {
+  const [preference, setPreference] = useState<ThemePreference>(() => getThemePreference());
+  const cycle = () => {
+    const next: ThemePreference = preference === 'light' ? 'dark' : preference === 'dark' ? 'system' : 'light';
+    setThemePreference(next);
+    setPreference(next);
+  };
+  const label = preference === 'light' ? t('theme.light') : preference === 'dark' ? t('theme.dark') : t('theme.system');
+  const icon = preference === 'light' ? '☀' : preference === 'dark' ? '☾' : '◐';
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      onClick={cycle}
+      aria-label={`${t('theme.label')}: ${label}`}
+      title={label}
+    >
+      <span className="theme-toggle__icon" aria-hidden="true">{icon}</span>
+      <span className="theme-toggle__label">{label}</span>
+    </button>
+  );
+}
+
+export type ForumTab = 'home' | 'search' | 'new' | 'notifications' | 'profile';
 
 /**
- * 底部導覽的四個項目。
+ * 底部導覽的五個項目。
  *
  * 標籤是函式裡的 t() 而非模組層的常數陣列，原因同 installFallback：常數會在
  * import 時把當下的語言固定住，切換語言後底部導覽就永遠停在第一種語言。
  *
- * 順序：首頁、新增、通知、個人。新增排在第二、通知插在個人之前，是為了讓
- * 既有的首頁與「新增」維持原位（既有使用者的肌肉記憶），而個人頁仍然收在
- * 最右緣（手機上最遠、最少誤觸，也符合「帳號放最後」的慣例）。
+ * 順序：首頁、搜尋、新增、通知、個人。搜尋緊接在首頁之後（Threads／X 的
+ * 慣例），新增維持在正中央，個人頁仍然收在最右緣（手機上最遠、最少誤觸，
+ * 也符合「帳號放最後」的慣例）。
  */
 function bottomTabs(): { key: ForumTab; label: string; icon: ForumGlyphName; href: string }[] {
   return [
     { key: 'home', label: t('bottomNav.home'), icon: 'home', href: '/forum' },
+    { key: 'search', label: t('bottomNav.search'), icon: 'search', href: '/forum/search' },
     { key: 'new', label: t('bottomNav.new'), icon: 'add', href: '/forum/new' },
     { key: 'notifications', label: t('bottomNav.notifications'), icon: 'notifications', href: '/forum/notifications' },
     { key: 'profile', label: t('bottomNav.profile'), icon: 'person', href: '/forum/profile' },

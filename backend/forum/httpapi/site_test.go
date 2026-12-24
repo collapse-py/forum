@@ -40,6 +40,7 @@ func newSiteTestServer(name, shortName, description string) *Server {
 		ForumName:        name,
 		ForumShortName:   shortName,
 		ForumDescription: description,
+		PublicBaseURL:    "https://forum.example.com",
 	}}
 }
 
@@ -54,7 +55,9 @@ func TestRenderHTMLTemplateSubstitutesOnlySitePlaceholders(t *testing.T) {
 
 	const template = `<meta name="forum-name" content="{{FORUM_NAME}}" />` +
 		`<meta name="forum-short-name" content="{{FORUM_SHORT_NAME}}" />` +
-		`<p>{{FORUM_DESCRIPTION}}</p><span>{{NOT_A_SITE_KEY}}</span><i>{name}</i>`
+		`<p>{{FORUM_DESCRIPTION}}</p><meta name="url" content="{{FORUM_URL}}" />` +
+		`<script type="application/ld+json">{"name":"{{FORUM_NAME_JSON}}","description":"{{FORUM_DESCRIPTION_JSON}}","url":"{{FORUM_URL_JSON}}"}</script>` +
+		`<span>{{NOT_A_SITE_KEY}}</span><i>{name}</i>`
 
 	got := server.renderHTMLTemplate(template)
 
@@ -62,6 +65,8 @@ func TestRenderHTMLTemplateSubstitutesOnlySitePlaceholders(t *testing.T) {
 		`content="某某大學論壇"`,
 		`content="某某"`,
 		`<p>某某大學的匿名論壇</p>`,
+		`content="https://forum.example.com"`,
+		`{"name":"某某大學論壇","description":"某某大學的匿名論壇","url":"https://forum.example.com"}`,
 		// 未知的佔位符必須原樣留下，方便一眼看出是哪個鍵打錯。
 		`{{NOT_A_SITE_KEY}}`,
 		`<i>{name}</i>`,
@@ -70,8 +75,63 @@ func TestRenderHTMLTemplateSubstitutesOnlySitePlaceholders(t *testing.T) {
 			t.Errorf("rendered template missing %q\ngot: %s", want, got)
 		}
 	}
-	if strings.Contains(got, placeholderName) || strings.Contains(got, placeholderShortName) {
+	if strings.Contains(got, placeholderName) || strings.Contains(got, placeholderShortName) ||
+		strings.Contains(got, placeholderDescription) || strings.Contains(got, placeholderForumURL) {
 		t.Errorf("rendered template still contains a site placeholder: %s", got)
+	}
+}
+
+func TestCanonicalURL(t *testing.T) {
+	server := newSiteTestServer("某某論壇", "某某", "")
+	longKey := strings.Repeat("a", 64)
+
+	tests := []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{"首頁", "/forum", "https://forum.example.com/forum"},
+		{"首頁尾斜線", "/forum/", "https://forum.example.com/forum"},
+		{"搜尋忽略 q", "/forum/search?q=test", "https://forum.example.com/forum/search"},
+		{"公開個人頁保留 user", "/forum/others-profile?user=" + longKey, "https://forum.example.com/forum/others-profile?user=" + longKey},
+		{"公開個人頁忽略無效 user", "/forum/others-profile?user=short", "https://forum.example.com/forum/others-profile"},
+		{"貼文移除尾斜線", "/forum/post/42/", "https://forum.example.com/forum/post/42"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := server.canonicalURL(httptest.NewRequest(http.MethodGet, tc.target, nil))
+			if got != tc.want {
+				t.Errorf("canonicalURL(%q) = %q, want %q", tc.target, got, tc.want)
+			}
+		})
+	}
+
+	server.cfg.PublicBaseURL = ""
+	if got := server.canonicalURL(httptest.NewRequest(http.MethodGet, "/forum", nil)); got != "" {
+		t.Errorf("canonicalURL with empty PublicBaseURL = %q, want empty", got)
+	}
+}
+
+func TestRenderPageHTMLReplacesCanonicalPlaceholders(t *testing.T) {
+	server := newSiteTestServer("某某論壇", "某某", "")
+	template := `<link rel="canonical" href="` + placeholderCanonicalLink + `" />` +
+		`<meta property="og:url" content="{{CANONICAL_URL}}" />` +
+		`<script type="application/ld+json">{"url":"{{CANONICAL_URL_JSON}}"}</script>`
+
+	got := server.renderPageHTML(template, httptest.NewRequest(http.MethodGet, "/forum/", nil))
+	for _, want := range []string{
+		`href="https://forum.example.com/forum"`,
+		`content="https://forum.example.com/forum"`,
+		`{"url":"https://forum.example.com/forum"}`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered page missing %q\ngot: %s", want, got)
+		}
+	}
+	if strings.Contains(got, placeholderCanonicalURL) ||
+		strings.Contains(got, placeholderCanonicalURLJSON) ||
+		strings.Contains(got, placeholderCanonicalLink) {
+		t.Errorf("canonical placeholder survived: %s", got)
 	}
 }
 

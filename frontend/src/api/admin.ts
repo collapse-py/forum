@@ -11,6 +11,7 @@
 
 import { ApiError, parseRetryAfter } from '../core';
 import { t } from '../i18n';
+import { encryptedFetch } from './crypto';
 
 export { ApiError };
 
@@ -66,7 +67,7 @@ export async function adminApi<T = unknown, TBody = unknown>(
     init.body = JSON.stringify(body);
   }
 
-  const response = await fetch(path, init);
+  const response = await encryptedFetch(path, init);
 
   if (response.status === 401) {
     bounceToLogin();

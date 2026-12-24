@@ -238,6 +238,9 @@ func (m *Manager) RemoveByRequest(r *http.Request) {
 // 續期；一旦漏掉任何路徑，使用者就會在瀏覽過程中被登出。
 // 回傳 true 表示這支 session 目前有效且 TTL 已延長；false 代表 cookie 缺失
 // 或 session 已過期／已被撤銷，此時不會重發 cookie，讓瀏覽器自然過期。
+// 判定只需要**一次** Expire 往返：對存在的 key 它會設定新 TTL 並回傳 1，
+// 對不存在的 key（過期、已登出、遭竄改）回傳 0 且不留任何寫入 —— 因此
+// 「先 Exists 再 Expire」的兩次往返可以收斂成這一次（見下方的說明）。
 // 錯誤一律收斂成 false：續期失敗不該讓整個請求失敗，但呼叫端也無法據此
 // 區分「未登入」與「Redis 暫時故障」。
 // 副作用：會寫入 Set-Cookie 表頭，因此必須在回應尚未開始前呼叫；
@@ -252,12 +255,14 @@ func (m *Manager) Refresh(r *http.Request, w http.ResponseWriter) bool {
 	// 同樣用 Background：續期是「順帶」做的維護工作，不該被用戶端斷線取消，
 	// 否則使用者快速切換分頁就可能讓 session 意外過期。
 	ctx := context.Background()
-	// 先確認 key 存在再續期：對不存在的 key 下 Expire 不會回報錯誤，只會回傳 0，
-	// 若省略這個檢查，已過期的 session 仍會被重發 cookie 而看起來「永遠有效」。
-	if m.rdb.Exists(ctx, key).Val() != 1 {
-		return false
-	}
-	if err := m.rdb.Expire(ctx, key, m.expire).Err(); err != nil {
+	// 一次 Expire 同時完成「存在性檢查」與「續期」：Expire 對存在的 key
+	// 設定新 TTL 並回傳 true（1），對不存在的 key 回傳 false（0）且不寫入
+	// 任何東西。因此不需要先 Exists：那只是把同一個「key 在不在」的問題
+	// 問 Redis 兩次。回傳值為 0 時直接視為無效 —— 已過期的 session 不會被
+	// 重發 cookie，維持 fail-closed。
+	// 注意 Err() 與 Val() 的判讀順序：錯誤分支先處理（Redis 故障），
+	// 再看 Val()（0 = key 不存在）。
+	if renewed, err := m.rdb.Expire(ctx, key, m.expire).Result(); err != nil || !renewed {
 		return false
 	}
 

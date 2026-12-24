@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#ffffff" />
+    <!--
+      站名佔位符由後端在送出時換成設定檔的值（backend/forum/httpapi/site.go，
+      對應 FORUM_NAME / FORUM_SHORT_NAME）。前端 src/site.ts 在模組層讀下面這
+      兩個 meta 標記，因此第一次繪製就是正確站名，不會先畫出預設值再換掉。
+      佔位符必須留在樣式區塊之外：各頁的內嵌樣式是被 CSP 以 SHA-256 授權的，
+      區塊內容只要一個位元組不同，整頁就會沒有版面。這段註解因此刻意不寫出
+      樣式標籤本身 —— 雜湊是純文字掃描，註解裡出現標籤字面量會被當成開標籤。
+    -->
+    <meta name="forum-name" content="{{FORUM_NAME}}" />
+    <meta name="forum-short-name" content="{{FORUM_SHORT_NAME}}" />
+    <meta name="description" content="搜尋 {{FORUM_NAME}} 的貼文、話題與討論內容。" />
+    <meta name="robots" content="noindex, follow" />
+    <link rel="canonical" href="https://example.invalid/__FORUM_CANONICAL__" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="{{FORUM_NAME}}" />
+    <meta property="og:title" content="搜尋｜{{FORUM_NAME}}" />
+    <meta property="og:description" content="搜尋 {{FORUM_NAME}} 的貼文、話題與討論內容。" />
+    <meta property="og:url" content="{{CANONICAL_URL}}" />
+    <meta property="og:image" content="{{FORUM_URL}}/asset/logo.png" />
+    <meta property="og:locale" content="zh_TW" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="搜尋｜{{FORUM_NAME}}" />
+    <meta name="twitter:description" content="搜尋 {{FORUM_NAME}} 的貼文、話題與討論內容。" />
+    <meta name="twitter:image" content="{{FORUM_URL}}/asset/logo.png" />
+    <title>搜尋｜{{FORUM_NAME}}</title>
+    <link rel="alternate" type="application/rss+xml" title="{{FORUM_NAME}}" href="/feed.xml" />
+    <link rel="stylesheet" href="/style.css?v=202610241200" />
+    <link rel="manifest" href="/forum-manifest.json?v=202609190349" />
+    <link rel="icon" href="/asset/logo.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/asset/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <style>
+      /*
+       * 搜尋（/forum/search）樣式
+       *
+       * 版面參考 Threads 的搜尋頁：頂部返回鍵 + 整條搜尋藥丸，沒有關鍵字時
+       * 是引導與熱門話題，送出後換成單欄結果列表（沿用 style.css 的 .post）。
+       * 共用層（導覽列、底部導覽、貼文卡、骨架）都在 /style.css；這一頁只放
+       * 自己的頂部列、空白狀態、toast 與動效。
+       *
+       * 動效沿用 transitions.dev：
+       *   - Texts reveal：頂部與結果卡片以 40ms stagger 上浮、去模糊。
+       *   - Pop：空白狀態的放大鏡以彈跳進場。
+       *   - Toast：操作結果自底部滑入。
+       *   - Skeleton：載入骨架脈動（style.css 的 forum-pulse）。
+       *   - Hover：返回鍵、清除鍵、話題列與重試鍵的過渡。
+       * 全部包在 prefers-reduced-motion 的停用規則裡。
+       */
+      html:root {
+        --bg: #fff;
+        --line: #e7e7e7;
+        --text: #101010;
+        --muted: #6b7280;
+        --accent: #111;
+        --profile-surface: #ffffff;
+        --profile-surface-soft: #f7f7f8;
+        --profile-border: #e6e8ec;
+        --profile-chip: #eff0f3;
+        --profile-danger: #c62828;
+
+        --duration-stagger: 40ms;
+        --duration-quick: 150ms;
+        --duration-fast: 250ms;
+        --duration-slow: 400ms;
+        --duration-very-slow: 500ms;
+        --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+        --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+        --blur-small: 2px;
+        --blur-medium: 3px;
+        --distance-base: 8px;
+        --distance-medium: 12px;
+        --search-toast-lift: 18px;
+      }
+
+      html,
+      body {
+        min-height: 100%;
+      }
+
+      body {
+        color: var(--text);
+        background: var(--bg);
+        font-family: Inter, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      }
+
+      .search-page.search-main {
+        width: min(680px, 100%);
+        padding: 0 0 112px;
+      }
+
+      /* --- 頂部列：返回鍵 + 搜尋藥丸 --------------------------------------- */
+      .search-topbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 8px 12px;
+      }
+
+      .search-back {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        color: var(--text);
+        text-decoration: none;
+        transition:
+          background-color var(--duration-quick) var(--ease-smooth-out),
+          transform var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .search-back .forum-glyph {
+        width: 24px;
+        height: 24px;
+      }
+
+      .search-back:hover {
+        background: var(--profile-chip);
+      }
+
+      .search-back:active {
+        transform: scale(0.94);
+      }
+
+      [dir="rtl"] .search-back .forum-glyph {
+        transform: scaleX(-1);
+      }
+
+      .search-bar {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        min-width: 0;
+      }
+
+      .search-field {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        min-width: 0;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding-inline-start: 14px;
+        background: #fff;
+        transition:
+          border-color var(--duration-quick) var(--ease-smooth-out),
+          box-shadow var(--duration-fast) var(--ease-smooth-out);
+      }
+
+      .search-field:focus-within {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--profile-chip);
+      }
+
+      .search-field__icon {
+        flex: 0 0 auto;
+        width: 19px;
+        height: 19px;
+        color: var(--muted);
+        transition: color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .search-field:focus-within .search-field__icon {
+        color: var(--text);
+      }
+
+      .search-input {
+        flex: 1;
+        width: 100%;
+        min-width: 0;
+        border: 0;
+        border-radius: 999px;
+        padding: 10px 8px;
+        color: var(--text);
+        background: transparent;
+        font: inherit;
+        font-size: 15px;
+        outline: none;
+      }
+
+      /* type="search" 在 Chromium 會自帶清除鈕，與右側自己的清除鍵重疊。 */
+      .search-input::-webkit-search-cancel-button {
+        display: none;
+      }
+
+      .search-clear {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        border: 0;
+        border-radius: 50%;
+        color: var(--muted);
+        background: transparent;
+        cursor: pointer;
+        transition:
+          background-color var(--duration-quick) var(--ease-smooth-out),
+          color var(--duration-quick) var(--ease-smooth-out),
+          transform var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .search-clear .forum-glyph {
+        width: 18px;
+        height: 18px;
+      }
+
+      .search-clear:hover {
+        color: var(--text);
+        background: var(--profile-chip);
+      }
+
+      .search-clear:active {
+        transform: scale(0.9);
+      }
+
+      .search-go {
+        flex: 0 0 auto;
+        margin: 3px;
+        border: 0;
+        border-radius: 999px;
+        padding: 7px 16px;
+        color: #fff;
+        background: var(--accent);
+        font: inherit;
+        font-size: 13.5px;
+        font-weight: 700;
+        cursor: pointer;
+        transition:
+          opacity var(--duration-quick) var(--ease-smooth-out),
+          transform var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .search-go:hover {
+        opacity: 0.9;
+      }
+
+      .search-go:active {
+        transform: scale(0.96);
+      }
+
+      .search-back:focus-visible,
+      .search-clear:focus-visible,
+      .search-go:focus-visible,
+      .search-retry:focus-visible,
+      .search-trending .trending-item:focus-visible {
+        outline: 2px solid var(--text);
+        outline-offset: 2px;
+      }
+
+      /* --- 結果狀態列 ------------------------------------------------------- */
+      .search-status {
+        margin: 0;
+        padding: 2px 16px 10px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+
+      /* --- 空白狀態（引導 + 熱門話題） -------------------------------------- */
+      .search-idle {
+        display: grid;
+        gap: 18px;
+        padding: 8px 8px 24px;
+      }
+
+      .search-idle__hero {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        padding: 36px 16px 28px;
+        text-align: center;
+        animation: search-rise var(--duration-slow) var(--ease-smooth-out) both;
+      }
+
+      .search-idle__icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 64px;
+        height: 64px;
+        border-radius: 50%;
+        color: var(--text);
+        background: var(--profile-chip);
+        animation: search-pop var(--duration-very-slow) var(--ease-bounce) both;
+      }
+
+      .search-idle__icon .search-glyph {
+        width: 28px;
+        height: 28px;
+      }
+
+      .search-idle__hero h2 {
+        margin: 8px 0 0;
+        font-size: 20px;
+        letter-spacing: -0.02em;
+      }
+
+      .search-idle__hero p {
+        max-width: 360px;
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.6;
+      }
+
+      .trending-card.search-trending {
+        padding: 16px;
+        animation: search-rise var(--duration-slow) var(--ease-smooth-out) both;
+        animation-delay: calc(var(--duration-stagger) * 2);
+      }
+
+      .search-trending .trending-item {
+        transition:
+          background-color var(--duration-quick) var(--ease-smooth-out),
+          transform var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .search-trending .trending-item:hover {
+        transform: translateX(2px);
+      }
+
+      [dir="rtl"] .search-trending .trending-item:hover {
+        transform: translateX(-2px);
+      }
+
+      /* --- 結果列表 --------------------------------------------------------- */
+      .search-results .post {
+        animation: search-rise var(--duration-slow) var(--ease-smooth-out) both;
+      }
+
+      .search-results .post:nth-child(2) {
+        animation-delay: var(--duration-stagger);
+      }
+
+      .search-results .post:nth-child(3) {
+        animation-delay: calc(var(--duration-stagger) * 2);
+      }
+
+      .search-results .post:nth-child(4) {
+        animation-delay: calc(var(--duration-stagger) * 3);
+      }
+
+      .search-results .post:nth-child(5) {
+        animation-delay: calc(var(--duration-stagger) * 4);
+      }
+
+      .search-results .post:nth-child(6) {
+        animation-delay: calc(var(--duration-stagger) * 5);
+      }
+
+      .search-empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        animation: search-rise var(--duration-slow) var(--ease-smooth-out) both;
+      }
+
+      .search-empty p {
+        margin: 0;
+      }
+
+      .search-retry {
+        border: 1px solid var(--profile-border);
+        border-radius: 999px;
+        padding: 8px 16px;
+        color: var(--text);
+        background: transparent;
+        font: inherit;
+        font-size: 13.5px;
+        font-weight: 600;
+        cursor: pointer;
+        transition:
+          border-color var(--duration-quick) var(--ease-smooth-out),
+          background-color var(--duration-quick) var(--ease-smooth-out);
+      }
+
+      .search-retry:hover {
+        border-color: var(--text);
+        background: var(--profile-surface-soft);
+      }
+
+      /* --- 操作結果 toast --------------------------------------------------- */
+      .search-toast {
+        position: fixed;
+        inset-inline: 0;
+        bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+        z-index: 8;
+        width: fit-content;
+        max-width: min(420px, calc(100vw - 32px));
+        margin: 0 auto;
+        padding: 10px 18px;
+        border-radius: 999px;
+        color: var(--bg);
+        background: var(--text);
+        font-size: 13.5px;
+        font-weight: 600;
+        text-align: center;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+        animation: search-toast-in var(--duration-fast) var(--ease-smooth-out) both;
+      }
+
+      .search-toast--error {
+        color: #fff;
+        background: #c62828;
+      }
+
+      /* --- 關鍵影格 --------------------------------------------------------- */
+      @keyframes search-rise {
+        from {
+          opacity: 0;
+          transform: translateY(var(--distance-medium));
+          filter: blur(var(--blur-medium));
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+          filter: blur(0);
+        }
+      }
+
+      @keyframes search-pop {
+        from {
+          opacity: 0;
+          transform: scale(0.6);
+          filter: blur(var(--blur-small));
+        }
+        to {
+          opacity: 1;
+          transform: scale(1);
+          filter: blur(0);
+        }
+      }
+
+      @keyframes search-toast-in {
+        from {
+          opacity: 0;
+          transform: translateY(var(--search-toast-lift)) scale(0.96);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      /* --- 響應式 ----------------------------------------------------------- */
+      @media (max-width: 640px) {
+        .search-page.search-main {
+          padding-bottom: 100px;
+        }
+
+        .search-topbar {
+          gap: 2px;
+          padding: 8px 4px 10px;
+        }
+
+        .search-back {
+          width: 36px;
+          height: 36px;
+        }
+
+        .search-field {
+          padding-inline-start: 12px;
+        }
+
+        /* 16px 是 iOS Safari 不觸發自動縮放的最小字級。 */
+        .search-input {
+          padding: 9px 6px;
+          font-size: 16px;
+        }
+
+        .search-go {
+          padding: 7px 12px;
+          font-size: 13px;
+        }
+
+        .search-status {
+          padding: 2px 12px 8px;
+        }
+
+        .search-idle {
+          padding: 4px 4px 20px;
+        }
+
+        .search-idle__hero {
+          padding: 28px 12px 20px;
+        }
+
+        .trending-card.search-trending {
+          padding: 14px;
+        }
+
+        .search-toast {
+          bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .search-results .post,
+        .search-idle__hero,
+        .search-idle__icon,
+        .trending-card.search-trending,
+        .search-empty,
+        .search-toast {
+          animation: none !important;
+        }
+
+        .search-back,
+        .search-field,
+        .search-field__icon,
+        .search-clear,
+        .search-go,
+        .search-trending .trending-item,
+        .search-retry {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 見 forum.html：整頁由 src/entries/forum-search.tsx 掛載。 -->
+    <div id="root"></div>
+    <script type="module" src="/src/entries/forum-search.tsx"></script>
+  </body>
+</html>

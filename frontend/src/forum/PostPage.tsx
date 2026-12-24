@@ -22,11 +22,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, LoginRequiredError, errorMessage, goToLogin, requestJSON } from '../core';
 import { ForumGlyph } from '../icons';
 import { msg, tr, t, usePageTitle, type Message } from '../i18n';
+import { SITE_NAME } from '../site';
 import type { ForumPost, PostDetailResponse } from '../types';
 import { PostCard } from './PostCard';
 import { BottomNav, ForumNav, ForumShell, InstallHint, useAuth, usePwaInstall } from './shell';
 import { useComments } from './useComments';
-import { updateForumPost, toggleLike, toggleBookmark, type PostImageChange } from './useFeed';
+import { updateForumPost, toggleLike, toggleBookmark, toggleRepost, type PostImageChange } from './useFeed';
 import { useFollow } from './useFollow';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 import { useReport } from './useReport';
@@ -176,6 +177,22 @@ export function PostPage() {
     [patchPost, setFail],
   );
 
+  const handleRepost = useCallback(
+    async (target: ForumPost) => {
+      try {
+        const result = await toggleRepost(target.id);
+        patchPost({ reposted: result.reposted, repostCount: result.count });
+      } catch (error) {
+        if (error instanceof LoginRequiredError) {
+          goToLogin();
+          return;
+        }
+        setFail(errorMessage(error, tr(msg('error.fallbackRepost'))));
+      }
+    },
+    [patchPost, setFail],
+  );
+
   /*
    * 收藏／取消收藏。與 handleLike 同一條路徑（見 FeedPage 的 handleBookmark
    * 說明）：這一頁只有一篇貼文，因此 patch 的對象是整個 post 而不是列表裡
@@ -247,6 +264,7 @@ export function PostPage() {
       <ForumNav auth={auth} labels={authLabels()} loginReturn={window.location.pathname} install={install} />
 
       <main className="forum-main post-page-main" id="main">
+        <h1 className="sr-only">{t('title.post', { site: SITE_NAME })}</h1>
         <a className="back-link" href="/forum">
           <ForumGlyph name="arrow_back" />
           {t('common.backToHome')}
@@ -275,6 +293,7 @@ export function PostPage() {
               follow={follow}
               onLike={handleLike}
               onBookmark={handleBookmark}
+              onRepost={handleRepost}
               onDelete={handleDelete}
               onUpdate={handleUpdate}
               onRequireLogin={goToLogin}

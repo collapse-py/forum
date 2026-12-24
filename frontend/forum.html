@@ -14,7 +14,39 @@
     -->
     <meta name="forum-name" content="{{FORUM_NAME}}" />
     <meta name="forum-short-name" content="{{FORUM_SHORT_NAME}}" />
+    <meta name="description" content="{{FORUM_DESCRIPTION}} 探索 {{FORUM_NAME}} 的最新貼文、熱門話題、分類討論與匿名社群交流。" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://example.invalid/__FORUM_CANONICAL__" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="{{FORUM_NAME}}" />
+    <meta property="og:title" content="{{FORUM_NAME}}" />
+    <meta property="og:description" content="{{FORUM_DESCRIPTION}} 探索 {{FORUM_NAME}} 的最新貼文、熱門話題、分類討論與匿名社群交流。" />
+    <meta property="og:url" content="{{CANONICAL_URL}}" />
+    <meta property="og:image" content="{{FORUM_URL}}/asset/logo.png" />
+    <meta property="og:locale" content="zh_TW" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="{{FORUM_NAME}}" />
+    <meta name="twitter:description" content="{{FORUM_DESCRIPTION}} 探索 {{FORUM_NAME}} 的最新貼文、熱門話題、分類討論與匿名社群交流。" />
+    <meta name="twitter:image" content="{{FORUM_URL}}/asset/logo.png" />
     <title>{{FORUM_NAME}}</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "{{FORUM_NAME_JSON}}",
+        "url": "{{FORUM_URL_JSON}}/forum",
+        "description": "{{FORUM_DESCRIPTION_JSON}}",
+        "inLanguage": "zh-Hant",
+        "potentialAction": {
+          "@type": "SearchAction",
+          "target": {
+            "@type": "EntryPoint",
+            "urlTemplate": "{{FORUM_URL_JSON}}/forum/search?q={search_term_string}"
+          },
+          "query-input": "required name=search_term_string"
+        }
+      }
+    </script>
     <!--
       RSS 2.0 訂閱連結（後端 /feed.xml）。放在公開頁的殼層，讓瀏覽器與閱讀器
       在這一頁就能發現它 —— 訂閱的是全站動態，不是這一頁的內容。
@@ -45,7 +77,7 @@
         --bg: #fff;
         --line: #e7e7e7;
         --text: #101010;
-        --muted: #777;
+        --muted: #6b7280;
         --accent: #111;
       }
 
@@ -67,96 +99,6 @@
         font-size: 11px;
         font-weight: 800;
         letter-spacing: 0.14em;
-      }
-
-      /* --- 搜尋藥丸 ---------------------------------------------------------
-       * 搜尋欄的 form 只負責排版（寬度撐滿插槽），視覺主體是下面那顆藥丸。
-       *
-       * 放大鏡、輸入框、搜尋與取消鈕都在同一顆圓角框內（split pill）。這樣做
-       * 是為了「置中」這件事：若按鈕在框外，那一組的中心雖然在導覽列正中央，
-       * 輸入框本身仍會因為右側那顆按鈕而偏左約 32px。把按鈕收進框內後，整顆
-       * 藥丸就是置中的唯一物件，而它佔掉整列 420px 裡的大部分，視覺上自然讀成
-       * 「置中的搜尋框」。
-       *
-       * 聚焦樣式掛在框上（:focus-within）而不是輸入框上 —— 輸入框已經沒有自己的
-       * 邊框，只是一塊透明區域，邊框屬於藥丸。
-       * ------------------------------------------------------------------ */
-      .search-bar {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-      }
-
-      .search-field {
-        display: flex;
-        flex: 1;
-        align-items: center;
-        min-width: 0;
-        border: 1px solid var(--line);
-        border-radius: 999px;
-        padding-inline-start: 13px;
-        background: #fff;
-      }
-
-      .search-field:focus-within {
-        border-color: var(--accent);
-      }
-
-      .search-field__icon {
-        width: 18px;
-        height: 18px;
-        flex: 0 0 auto;
-        color: var(--muted);
-      }
-
-      .search-field:focus-within .search-field__icon {
-        color: var(--text);
-      }
-
-      .search-input {
-        width: 100%;
-        min-width: 0;
-        flex: 1;
-        border: 0;
-        border-radius: 999px;
-        padding: 9px 8px;
-        color: var(--text);
-        background: transparent;
-        font: inherit;
-        font-size: 14px;
-        outline: none;
-      }
-
-      /* 藥丸右端的動作鈕。margin 3px 讓它浮在框線內側，圓角與藥丸一致，
-         看起來是同一顆控制器的分段，而不是另一顆獨立按鈕。 */
-      .search-go {
-        flex: 0 0 auto;
-        margin: 3px;
-        border: 0;
-        border-radius: 999px;
-        padding: 6px 14px;
-        color: #fff;
-        background: var(--accent);
-        font: inherit;
-        font-size: 13px;
-        font-weight: 700;
-        cursor: pointer;
-      }
-
-      .search-go--quiet {
-        color: var(--muted);
-        background: transparent;
-      }
-
-      .search-go--quiet:hover {
-        color: var(--text);
-      }
-
-      /* type="search" 在 Chromium 會自帶一個清除鈕，而藥丸右端已經有「取消」分段，
-         原生鈕會疊在輸入框右側壓到文字；拿掉後清除路徑只剩一條。 */
-      .search-input::-webkit-search-cancel-button {
-        display: none;
       }
     </style>
   </head>

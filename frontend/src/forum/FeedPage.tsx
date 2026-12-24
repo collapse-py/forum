@@ -2,16 +2,15 @@
  * 論壇首頁（/forum）
  *
  * 職責：文章動態（向下捲動無限載入）、留言層展開與分頁、按讚、檢舉，
- * 以及貼文搜尋（關鍵字 → 以全文檢索取代動態列表）。
+ * 以及把熱門話題導向獨立的搜尋頁（/forum/search）。
  *
- * 這裡沒有 fetch：資料狀態在 useFeed / useSearch / useComments / useReport，
+ * 這裡沒有 fetch：資料狀態在 useFeed / useComments / useReport，
  * 本檔只負責把狀態組裝成頁面。舊版同一支檔案同時是狀態機、事件代理與模板，
  * 一篇貼文的生命週期要跨四處閱讀才看得完。
  *
- * 動態與搜尋是同一頁的兩種「內容來源」，而不是兩個頁面：使用者搜尋完想
- * 回到動態只要清掉關鍵字，不必重新導向（也不必讓瀏覽器多存一份歷史狀態）。
- * 兩者的卡片同為 PostCard，因為後端保證搜尋結果與列表的欄位形狀一致
- * （見 httpapi/search.go 的說明）。
+ * 搜尋已拆成獨立一頁（/forum/search）：首頁不放搜尋框，改由導覽列的放大鏡
+ * 與底部導覽的搜尋分頁進入；熱門話題也連到同一個頁面。這樣搜尋結果可以被
+ * 分享、加書籤與重新整理，首頁也不必同時維護動態與搜尋兩套互斥的分頁狀態。
  *
  * 順帶修掉一個舊版的靜默失敗：舊版在這裡有 status 元素，卻只在
  * forum-new 與 forum-profile 的 HTML 裡存在；forum.html 沒有，所以
@@ -19,12 +18,12 @@
  * 使用者只會看到按鈕沒反應。現在首頁有一行真正的狀態列。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { LoginRequiredError, errorMessage, formatNumber, goToLogin, requestJSON } from '../core';
 import { msg, tr, t, usePageTitle, type Message } from '../i18n';
-import type { ForumPost } from '../types';
-import { SearchGlyph } from '../icons';
+import { SITE_NAME } from '../site';
+import type { ForumPost, TrendingResponse, TrendingTag } from '../types';
 import { AnnouncementBanner } from './AnnouncementBanner';
 import { PostCard } from './PostCard';
 import { BottomNav, ForumNav, ForumShell, InstallHint, useAuth, usePwaInstall } from './shell';
@@ -34,13 +33,13 @@ import {
   useFeed,
   toggleBookmark,
   toggleLike,
+  toggleRepost,
   type PostImageChange,
 } from './useFeed';
 import { useFollow } from './useFollow';
 import { useCategories } from './useCategories';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 import { useReport } from './useReport';
-import { useSearch, searchStatusText } from './useSearch';
 
 const PAGE_SIZE = 25;
 const PRELOAD_DISTANCE = '800px';
@@ -85,7 +84,25 @@ export function FeedPage() {
    * 而那不是使用者期望的返回。
    */
   const [categorySlug, setCategorySlug] = useState(() => new URLSearchParams(window.location.search).get('c') ?? '');
+  const [trending, setTrending] = useState<TrendingTag[]>([]);
   const categories = useCategories();
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const data = await requestJSON<TrendingResponse>('/api/forum/trending', {
+          fallback: t('feed.trendingTitle'),
+        });
+        if (active) setTrending(Array.isArray(data?.items) ? data.items : []);
+      } catch {
+        /* 熱門話題是附加內容，失敗時安靜隱藏，不影響動態載入。 */
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const selectCategory = useCallback(
     (slug: string) => {
@@ -105,11 +122,10 @@ export function FeedPage() {
     // "?limit=25" 這種沒有路徑的請求。
     endpoint: categorySlug ? `/api/forum/posts?category=${encodeURIComponent(categorySlug)}` : undefined,
   });
-  const search = useSearch();
   const canInteract = auth.phase === 'ready' && auth.loggedIn;
 
   /*
-   * 追蹤清單在這一頁只讀一次，動態與搜尋結果共用同一個 controller。
+   * 追蹤清單在這一頁只讀一次，所有貼文卡共用同一個 controller。
    *
    * autoLoad 綁在 canInteract 上是必要的，不是最佳化：GET /api/forum/follows
    * 掛在 requireLogin 後面，未登入時回 303 轉址到登入頁，requestJSON 會把它
@@ -118,28 +134,11 @@ export function FeedPage() {
    */
   const follow = useFollow({ autoLoad: canInteract });
 
-  /*
-   * 搜尋結果與動態各有一份 patch。兩個都呼叫、各自略過不屬於自己的 ID，
-   * 比「判斷目前在哪個模式再選一個」少一個會忘記更新分支的地方。
-   */
-  const patchPost = useCallback(
-    (postId: number, update: Partial<ForumPost>) => {
-      patchFeedPost(postId, update);
-      search.patch(postId, update);
-    },
-    [patchFeedPost, search],
-  );
-  const removePost = useCallback(
-    (postId: number) => {
-      removeFeedPost(postId);
-      search.remove(postId);
-    },
-    [removeFeedPost, search],
-  );
-  // 留言數要從「目前看得到的那份列表」找出該篇貼文；兩種模式都找一次。
+  const patchPost = patchFeedPost;
+  const removePost = removeFeedPost;
   const findItem = useCallback(
-    (postId: number) => feedItems.find((item) => item.id === postId) ?? search.state.items.find((item) => item.id === postId),
-    [feedItems, search.state.items],
+    (postId: number) => feedItems.find((item) => item.id === postId),
+    [feedItems],
   );
 
   const comments = useComments({
@@ -153,55 +152,11 @@ export function FeedPage() {
   const report = useReport({ onSent: setOk, onError: setFail });
   const { cancel: cancelReport } = report;
 
-  /* --- 搜尋 --------------------------------------------------------------- */
-
-  /*
-   * 輸入框的值與「已送出的關鍵字」是兩個狀態：前者隨打隨變，後者決定畫面
-   * 顯示哪一份結果。刻意不綁在一起 —— 綁在一起會讓使用者每打一個字就送出
-   * 一次請求（每個字都產生一次全文檢索），而且中途打錯的字也會立刻影響畫面。
-   */
-  const [keyword, setKeyword] = useState('');
-  const searching = search.state.phase !== 'idle';
-
-  // 網址帶 ?q= 進站：讓搜尋結果可以被分享，也讓重新整理不會掉回動態。
-  // 取代而不是新增歷史紀錄，否則按返回會被一堆搜尋步驟塞滿。
-  useEffect(() => {
-    const initial = new URLSearchParams(window.location.search).get('q');
-    if (initial && initial.trim() !== '') {
-      setKeyword(initial);
-      search.submit(initial);
-    }
-    // 僅在掛載時執行一次：search.submit 依賴穩定，但把它放進依賴會讓這段
-    // 在每次 useSearch 內部回圈時重跑，造成無限請求。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const handleSearch = useCallback(
-    (event: FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      const next = keyword.trim();
-      search.submit(next);
-      const url = new URL(window.location.href);
-      if (next === '') url.searchParams.delete('q');
-      else url.searchParams.set('q', next);
-      window.history.replaceState(null, '', url);
-    },
-    [keyword, search],
-  );
-
-  const clearSearch = useCallback(() => {
-    setKeyword('');
-    search.submit('');
-    const url = new URL(window.location.href);
-    url.searchParams.delete('q');
-    window.history.replaceState(null, '', url);
-  }, [search]);
-
   /* --- 圖片 token 釋放 ---------------------------------------------------- */
 
   /*
-   * 動態與搜尋結果的圖片都要納入：兩者是同一頁的內容，離開時一併釋放。
-   * 實作見 useMediaTokenRelease（為什麼走 sendBeacon、為什麼只送一次）。
+   * 動態的圖片要納入，離開時一併釋放。實作見 useMediaTokenRelease（為什麼走
+   * sendBeacon、為什麼只送一次）。
    *
    * 第三批是這一頁展開過的留言：每則留言的作者頭像來自 GET /comments 自己簽發
    * 的 token，與貼文那把不是同一把（見 useMediaTokenRelease 檔頭第 6 點）。
@@ -215,7 +170,7 @@ export function FeedPage() {
     () => Object.values(comments.states).flatMap((state) => [...state.items, ...state.local]),
     [comments.states],
   );
-  useMediaTokenRelease(feedItems, search.state.items, commentItems);
+  useMediaTokenRelease(feedItems, commentItems);
 
   /* --- 動作 --------------------------------------------------------------- */
 
@@ -258,6 +213,22 @@ export function FeedPage() {
           setFail(errorMessage(error, tr(msg('error.fallbackBookmark'))));
         }
       })();
+    },
+    [patchPost, setFail],
+  );
+
+  const handleRepost = useCallback(
+    async (post: ForumPost) => {
+      try {
+        const result = await toggleRepost(post.id);
+        patchPost(post.id, { reposted: result.reposted, repostCount: result.count });
+      } catch (error) {
+        if (error instanceof LoginRequiredError) {
+          goToLogin();
+          return;
+        }
+        setFail(errorMessage(error, tr(msg('error.fallbackRepost'))));
+      }
     },
     [patchPost, setFail],
   );
@@ -315,58 +286,37 @@ export function FeedPage() {
   /* --- 預載 --------------------------------------------------------------- */
 
   /*
-   * 同一個 sentinel 服務動態與搜尋兩種結果：IntersectionObserver 只認得
-   * 「畫面底部」，不該關心底部是動態的第 3 頁還是搜尋的第 2 頁。要觸發哪一個
-   * 由 searching 決定。
+   * 動態的無限載入：sentinel 進入畫面底部 800px 內就載下一頁。
    *
-   * 依賴刻意不放 searching 本身以外的狀態值：IntersectionObserver 重建一次
-   * 成本很低，但每個關鍵字都重建會讓舊的 observer 在 disconnect 前觸發一次，
-   * 導致送出兩個請求。
-   *
-   * **不能把 search 放進依賴**：它每次 render 都是新的物件字面量（見 useSearch
-   * 的 return），因此依賴陣列每 render 都變，observer 每 render 都重建。
-   * observer.observe() 會立刻回報一次「目前是否 intersecting」，所以只要
-   * sentinel 還在 800px 預載區內（重新整理後瀏覽器把捲動位置回到短清單底部，
-   * 正是這種情形），每一次重建就多送一頁 —— 載入讓清單變長、觸發 render、
-   * 再重建、再送一頁，一路請求到最底。真正穩定的只有 loadMore（它是
-   * useCallback），所以先取出來再放進依賴。
-   *
-   * **兩個分支都必須掛 sentinelRef**（見下方兩處 ref）。React 只會把 ref
-   * 交給「當下掛著的那一個」節點，因此少了任何一邊，那一邊的期間就拿不到
-   * 節點、effect 會直接 return、觀察器從未被建立 —— 症狀是那一種結果
-   * 永遠停在第一頁。
+   * 依賴只有 loadFeed（useFeed 的 useCallback，參考穩定）。observer.observe()
+   * 會立刻回報一次「目前是否 intersecting」，因此把每次 render 都換新的事件
+   * callback 放進依賴，會讓 sentinel 還在預載區內時每 render 多送一頁。
    */
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const loadMoreSearch = search.loadMore;
   useEffect(() => {
     const node = sentinelRef.current;
     if (!node) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries[0]?.isIntersecting) return;
-        if (searching) loadMoreSearch();
-        else loadFeed(false);
+        loadFeed(false);
       },
       { rootMargin: PRELOAD_DISTANCE },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [loadFeed, loadMoreSearch, searching]);
+  }, [loadFeed]);
 
   const handleHome = useCallback(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     cancelReport();
-    // 首頁鈕的語意是「回到動態的最新一頁」，因此連搜尋狀態一起清掉；
-    // 否則按首頁會停在同一份搜尋結果上，看起來像沒反應。
-    //
-    // 分類同理：某一區的動態也是「動態的一個篩選」，而首頁鈕是使用者唯一
-    // 隨手可得的「回到全部」入口（膠囊列的第一顆也可以，但它在捲動之後就不
-    // 在視野裡了）。清掉分類會讓 useFeed 換端點並自動重載，因此這裡不再
-    // 呼叫 loadFeed —— 那會對**舊的**端點多打一次。
-    if (searching) clearSearch();
-    else if (categorySlug !== '') selectCategory('');
+    // 首頁鈕的語意是「回到動態的最新一頁」。某一區的動態是「動態的一個
+    // 篩選」，而首頁鈕是使用者唯一隨手可得的「回到全部」入口（膠囊列的第一
+    // 顆也可以，但它在捲動之後就不在視野裡了）。清掉分類會讓 useFeed 換端點
+    // 並自動重載，因此這裡不再呼叫 loadFeed —— 那會對**舊的**端點多打一次。
+    if (categorySlug !== '') selectCategory('');
     else loadFeed(true);
-  }, [cancelReport, categorySlug, clearSearch, loadFeed, searching, selectCategory]);
+  }, [cancelReport, categorySlug, loadFeed, selectCategory]);
 
   /*
    * 動態區塊的可及名稱。選了分類時用分類名（「技術」比「論壇文章」更能說明
@@ -391,61 +341,20 @@ export function FeedPage() {
       follow={follow}
       onLike={handleLike}
       onBookmark={handleBookmark}
+      onRepost={handleRepost}
       onDelete={handleDelete}
       onUpdate={handleUpdate}
       onRequireLogin={goToLogin}
     />
   );
 
-  /*
-   * 搜尋欄傳給 ForumNav 渲染，因此它位於導覽列內、整頁的最上方：
-   * 使用者找東西時不必先捲到內容區，搜尋中想放棄也不用往回捲。
-   *
-   * 這裡只送出 form 本身；結果的狀態列（找到幾筆、降級模式）留在 <main> 內，
-   * 那是「關於結果」的訊息，擺在結果上方才對，而塞進導覽列會讓那裡同時
-   * 帶著輸入框與說明、在手機上換行成三行。
-   */
-  const searchForm = (
-    <form className="search-bar" role="search" onSubmit={handleSearch}>
-      {/*
-        放大鏡、輸入框與兩個動作鈕都在同一顆藥丸內（.search-field），因此置中
-        的是整顆搜尋框而不是「框 + 框外的按鈕」那一組 —— 後者的輸入框會因為
-        右側的按鈕而偏離導覽列正中心約 32px。
-        圖示不包 <label>：輸入框已有 aria-label，再包一層 label 會讓螢幕閱讀器
-        讀出兩次名稱。
-      */}
-      <div className="search-field">
-        <SearchGlyph className="search-field__icon" />
-        <input
-          className="search-input"
-          type="search"
-          name="q"
-          value={keyword}
-          maxLength={100}
-          placeholder={t('feed.searchPlaceholder')}
-          aria-label={t('feed.searchAriaLabel')}
-          onChange={(event) => setKeyword(event.target.value)}
-        />
-        {searching ? (
-          // type="button"：它與表單的送出鈕在同一個 <form> 裡，預設的 submit
-          // 會讓「取消」變成「送出並取消」。
-          <button className="search-go search-go--quiet" type="button" onClick={clearSearch}>
-            {t('common.cancel')}
-          </button>
-        ) : null}
-        <button className="search-go" type="submit">
-          {t('common.search')}
-        </button>
-      </div>
-    </form>
-  );
-
   return (
     <ForumShell>
-      <ForumNav auth={auth} labels={authLabels()} loginReturn="/forum" install={install} search={searchForm} />
+      <ForumNav auth={auth} labels={authLabels()} loginReturn="/forum" install={install} />
 
       {/* id="main" 是 ForumShell 的「跳至主要內容」連結的目標（見 shell.tsx）。 */}
-      <main className="forum-main" id="main">
+      <main className="forum-main forum-main--wide" id="main">
+        <h1 className="sr-only">{t('title.forum', { site: SITE_NAME })}</h1>
         {/*
          * 公告橫幅放在狀態列**之前**。
          *
@@ -455,11 +364,10 @@ export function FeedPage() {
          */}
         <AnnouncementBanner />
 
+        <div className={`forum-layout${trending.length > 0 ? '' : ' forum-layout--single'}`}>
+          <div className="forum-layout__main">
         {/*
          * 分類膠囊列。
-         *
-         * 只在**非搜尋**時出現：搜尋是另一種內容來源（全站全文），此時顯示
-         * 「某一區的膠囊」會讓使用者以為搜尋被限制在那一區 —— 而它沒有。
          *
          * 用 <button> + aria-pressed 而不是 <a>：這一列的作用是把「目前這一頁
          * 顯示哪一批貼文」告訴使用者與讀屏，而切換是同一頁內的篩選（URL 另外
@@ -469,7 +377,7 @@ export function FeedPage() {
          * 沒有分類（或分類載入失敗）時整列不渲染：一個只有「全部」的膠囊列是
          * 介面噪音，而它會讓使用者問「其他區呢？」。
          */}
-        {!searching && categories.items.length > 0 ? (
+        {categories.items.length > 0 ? (
           <nav className="category-bar" aria-label={t('category.navLabel')}>
             <button
               className={`category-chip${categorySlug === '' ? ' active' : ''}`}
@@ -498,11 +406,7 @@ export function FeedPage() {
           </nav>
         ) : null}
 
-        {searching ? (
-          <p className="status" role="status" aria-live="polite">
-            {searchStatusText(search.state)}
-          </p>
-        ) : follow.state.error !== null ? (
+        {follow.state.error !== null ? (
           /*
            * 追蹤的錯誤優先於這一頁自己的狀態列：兩者不會同時發生（追蹤失敗
            * 不影響按讚或留言），但畫面只有一行，因此讓較新的那一則佔用它。
@@ -518,40 +422,56 @@ export function FeedPage() {
           </p>
         )}
 
-        {searching ? (
-          <section className="feed" aria-label={t('feed.searchResultsLabel')}>
-            {search.state.phase === 'failed' ? <div className="empty">{t('feed.searchFailed')}</div> : null}
-            {search.state.phase === 'ready' && search.state.items.length === 0 ? (
-              <div className="empty">
-                {t('feed.searchNoResults', { query: search.state.query })}
-              </div>
-            ) : null}
-            {search.state.items.map(renderPost)}
-            {/*
-              * 這裡也必須掛 sentinelRef：搜尋分支與動態分支是同一顆 sentinel
-              * 的兩個宿主，而 React 只會讓「當下掛著的那一個」拿到 ref。
-              * 若只有動態分支掛，搜尋一開始（動態區段被卸載 → ref 變成
-              * null）effect 就會因為「拿不到節點」而直接 return，觀察器
-              * 從未被建立 —— 症狀是搜尋結果永遠停在第一頁，狀態列一直寫
-              * 「載入更多搜尋結果...」而怎麼捲都不會有新的內容。
-              */}
-            <div className="feed-status" ref={sentinelRef} role="status" aria-live="polite">
-              {tr(search.state.status)}
+        <section className="feed" aria-label={feedSectionLabel}>
+          {feed.phase === 'loading' ? (
+            <div className="feed-skeleton" role="status" aria-label={t('feed.loadingPosts')}>
+              <span className="sr-only">{t('feed.loadingPosts')}</span>
+              {[0, 1, 2].map((item) => (
+                <div className="skeleton-card" key={item} aria-hidden="true">
+                  <span className="skeleton-card__avatar" />
+                  <span className="skeleton-card__lines">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                </div>
+              ))}
             </div>
-          </section>
-        ) : (
-          <section className="feed" aria-label={feedSectionLabel}>
-            {feed.phase === 'loading' ? <div className="loading">{t('feed.loadingPosts')}</div> : null}
-            {feed.phase === 'failed' ? <div className="empty">{t('feed.postsFailed')}</div> : null}
-            {feed.phase === 'ready' && feedItems.length === 0 ? (
-              <div className="empty">{t('feed.noPosts')}</div>
-            ) : null}
-            {feedItems.map(renderPost)}
-            <div className="feed-status" ref={sentinelRef} role="status" aria-live="polite">
-              {tr(feed.status)}
-            </div>
-          </section>
-        )}
+          ) : null}
+          {feed.phase === 'failed' ? <div className="empty">{t('feed.postsFailed')}</div> : null}
+          {feed.phase === 'ready' && feedItems.length === 0 ? (
+            <div className="empty">{t('feed.noPosts')}</div>
+          ) : null}
+          {feedItems.map(renderPost)}
+          <div className="feed-status" ref={sentinelRef} role="status" aria-live="polite">
+            {tr(feed.status)}
+          </div>
+        </section>
+          </div>
+          {trending.length > 0 ? (
+            <aside className="forum-layout__side">
+              <section className="trending-card" aria-label={t('feed.trendingTitle')}>
+                <h2 className="trending-card__title">{t('feed.trendingTitle')}</h2>
+                <ol className="trending-list">
+                  {trending.map((item, index) => (
+                    <li key={item.tag}>
+                      <a
+                        className="trending-item"
+                        href={`/forum/search?q=${encodeURIComponent('#' + item.tag)}`}
+                      >
+                        <span className="trending-item__rank" aria-hidden="true">{index + 1}</span>
+                        <span className="trending-item__body">
+                          <span className="trending-item__tag">#{item.tag}</span>
+                          <span className="trending-item__count">{formatNumber(item.count)}</span>
+                        </span>
+                      </a>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            </aside>
+          ) : null}
+        </div>
       </main>
 
       <BottomNav active="home" onHome={handleHome} loggedIn={canInteract} />

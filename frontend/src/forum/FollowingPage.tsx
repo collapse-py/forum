@@ -38,7 +38,7 @@ import { ForumAvatar } from './ForumAvatar';
 import { PostCard } from './PostCard';
 import { BottomNav, ForumNav, ForumShell, InstallHint, useAuth, usePwaInstall } from './shell';
 import { useComments } from './useComments';
-import { updateForumPost, useFeed, toggleLike, toggleBookmark, type PostImageChange } from './useFeed';
+import { updateForumPost, useFeed, toggleLike, toggleBookmark, toggleRepost, type PostImageChange } from './useFeed';
 import { useFollow } from './useFollow';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 import { useReport } from './useReport';
@@ -244,6 +244,22 @@ export function FollowingPage() {
     [patchPost, setFail],
   );
 
+  const handleRepost = useCallback(
+    async (post: ForumPost) => {
+      try {
+        const result = await toggleRepost(post.id);
+        patchPost(post.id, { reposted: result.reposted, repostCount: result.count });
+      } catch (error) {
+        if (error instanceof LoginRequiredError) {
+          goToLogin();
+          return;
+        }
+        setFail(errorText(error, msg('error.fallbackRepost')));
+      }
+    },
+    [patchPost, setFail],
+  );
+
   /*
    * 追蹤動態裡的貼文也可以是「我自己的」（我追蹤了自己不可能，但別人的貼文
    * 我是作者的情況會出現在這裡 —— 例如我自己發過文，而某位使用者追蹤了我，
@@ -279,6 +295,7 @@ export function FollowingPage() {
       follow={follow}
       onLike={handleLike}
       onBookmark={handleBookmark}
+      onRepost={handleRepost}
       onUpdate={handleUpdate}
       onFollowChanged={handlePostFollowChanged}
       onRequireLogin={goToLogin}

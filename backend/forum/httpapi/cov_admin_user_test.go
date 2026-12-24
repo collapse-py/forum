@@ -1978,7 +1978,7 @@ func TestCovAdminUserAssetHandlersDropSessionCookie(t *testing.T) {
 func TestCovAdminUserForumPages(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{
-		"forum.html", "forum-new.html", "forum-profile.html", "forum-others-profile.html",
+		"forum.html", "forum-new.html", "forum-profile.html", "forum-settings.html", "forum-search.html", "forum-others-profile.html",
 		"forum-following.html", "forum-notifications.html", "forum-bookmarks.html", "forum-post.html",
 	} {
 		content := "<html><title>{{FORUM_NAME}}</title></html>"
@@ -1998,6 +1998,10 @@ func TestCovAdminUserForumPages(t *testing.T) {
 		{"/forum/", http.StatusOK},
 		{"/forum/new", http.StatusOK},
 		{"/forum/profile", http.StatusOK},
+		{"/forum/settings", http.StatusOK},
+		{"/forum/search", http.StatusOK},
+		{"/forum/search/", http.StatusOK},
+		{"/forum/search/extra", http.StatusNotFound},
 		{"/forum/others-profile", http.StatusOK},
 		{"/forum/following", http.StatusOK},
 		{"/forum/notifications", http.StatusOK},
@@ -2036,4 +2040,20 @@ func TestCovAdminUserForumPages(t *testing.T) {
 	missingRecorder := httptest.NewRecorder()
 	h.srv.handleForumPage(missingDir)(missingRecorder, httptest.NewRequest(http.MethodGet, "/forum", nil))
 	covWantStatus(t, missingRecorder, http.StatusNotFound)
+}
+
+// 搜尋頁是公開唯讀頁：未登入者不該被 /forum/ 子樹的 requireLogin 導去登入。
+// 用完整的 Handler() 驗證 ServeMux 的具體樣式（/forum/search）確實勝過子樹樣式。
+func TestCovForumSearchPageIsPublic(t *testing.T) {
+	h := newCovHarness(t)
+	handler := h.srv.Handler()
+
+	for _, path := range []string{"/forum/search", "/forum/search/?q=hello"} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		switch recorder.Code {
+		case http.StatusSeeOther, http.StatusFound, http.StatusTemporaryRedirect:
+			t.Fatalf("GET %s 被導向 %q，搜尋頁應為公開頁", path, recorder.Header().Get("Location"))
+		}
+	}
 }

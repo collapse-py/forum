@@ -55,6 +55,7 @@
 
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
+import { encryptedFetch } from '../api/crypto';
 
 /** 後端推播 token 註冊／註銷端點。 */
 const REGISTER_URL = '/api/forum/push/register';
@@ -160,7 +161,7 @@ const PUSH_REQUEST_TIMEOUT_MS = 4000;
 /** best-effort 的 JSON POST；失敗一律吞掉，改以回傳值讓呼叫端知道成不成。 */
 async function postJSON(url: string, body: unknown): Promise<boolean> {
   try {
-    const response = await fetch(url, {
+    const response = await encryptedFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

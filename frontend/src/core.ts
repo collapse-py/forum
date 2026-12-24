@@ -20,6 +20,7 @@
 
 import { currentIntlTag, t } from './i18n/runtime';
 import type { Message } from './i18n/runtime';
+import { encryptedFetch } from './api/crypto';
 
 /* ==========================================================================
    顯示格式化
@@ -37,6 +38,7 @@ import type { Message } from './i18n/runtime';
  */
 const numberFormats = new Map<string, Intl.NumberFormat>();
 const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
 
 function numberFormatFor(tag: string): Intl.NumberFormat {
   const cached = numberFormats.get(tag);
@@ -75,6 +77,19 @@ function dateTimeFormatFor(tag: string): Intl.DateTimeFormat {
   return format;
 }
 
+function dateFormatFor(tag: string): Intl.DateTimeFormat {
+  const cached = dateFormats.get(tag);
+  if (cached) return cached;
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat(tag, { dateStyle: 'medium' });
+  } catch {
+    format = new Intl.DateTimeFormat(tag, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+  dateFormats.set(tag, format);
+  return format;
+}
+
 /** 空值顯示空字串。這是 React 版取代 escapeHTML(String(value ?? '')) 的唯一入口。 */
 export function text(value: unknown): string {
   return String(value ?? '');
@@ -89,6 +104,13 @@ export function formatDateTime(value: unknown): string {
   if (!value) return t('common.placeholder');
   const date = new Date(value as string | number);
   return Number.isNaN(date.getTime()) ? text(value) : dateTimeFormatFor(currentIntlTag()).format(date);
+}
+
+/** 只顯示日期（例如個人頁的加入時間），格式同樣跟隨目前語言。 */
+export function formatDate(value: unknown): string {
+  if (!value) return t('common.placeholder');
+  const date = new Date(value as string | number);
+  return Number.isNaN(date.getTime()) ? text(value) : dateFormatFor(currentIntlTag()).format(date);
 }
 
 /* ==========================================================================
@@ -242,7 +264,7 @@ export async function requestJSON<T>(path: string, options: RequestOptions = {})
     init.body = JSON.stringify(json);
   }
 
-  const response = await fetch(path, init);
+  const response = await encryptedFetch(path, init);
   if (isLoginRedirect(response)) throw new LoginRequiredError();
   if (!response.ok) {
     // 429 的 Retry-After 必須跟著 Error 一起上去（見 ApiError.retryAfter 的說明）：
@@ -260,10 +282,16 @@ export async function requestJSON<T>(path: string, options: RequestOptions = {})
   }
 }
 
-/** 只取後端 JSON 物件、不因非 2xx 丟錯（/api/check 永遠回 200）。 */
-export async function readJSONObject(response: Response): Promise<ErrorPayload & { ok?: boolean }> {
+/**
+ * 只取後端 JSON 物件、不因非 2xx 丟錯（/api/check 永遠回 200）。
+ *
+ * isAdmin 是 /api/check 的登入附帶資訊；個人頁用它決定是否顯示管理後台入口。
+ */
+export async function readJSONObject(
+  response: Response,
+): Promise<ErrorPayload & { ok?: boolean; isAdmin?: boolean }> {
   try {
-    return (await response.json()) as ErrorPayload & { ok?: boolean };
+    return (await response.json()) as ErrorPayload & { ok?: boolean; isAdmin?: boolean };
   } catch {
     return {};
   }
@@ -284,7 +312,7 @@ export async function logout(): Promise<void> {
   // 使用者仍然必須離開這個 session 的畫面 —— 停在「已登入」的樣子比多做一次
   // 網路請求嚴重得多。cookie 是否真的清掉由下一次 /api/check 決定。
   try {
-    await fetch('/api/logout', { method: 'POST' });
+    await encryptedFetch('/api/logout', { method: 'POST' });
   } finally {
     window.location.reload();
   }

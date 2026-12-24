@@ -14,7 +14,36 @@
     -->
     <meta name="forum-name" content="{{FORUM_NAME}}" />
     <meta name="forum-short-name" content="{{FORUM_SHORT_NAME}}" />
+    <meta name="description" content="閱讀 {{FORUM_NAME}} 上的貼文、圖片與留言討論，參與匿名社群交流。" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://example.invalid/__FORUM_CANONICAL__" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="{{FORUM_NAME}}" />
+    <meta property="og:title" content="貼文｜{{FORUM_NAME}}" />
+    <meta property="og:description" content="閱讀 {{FORUM_NAME}} 上的貼文、圖片與留言討論，參與匿名社群交流。" />
+    <meta property="og:url" content="{{CANONICAL_URL}}" />
+    <meta property="og:image" content="{{FORUM_URL}}/asset/logo.png" />
+    <meta property="og:locale" content="zh_TW" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="貼文｜{{FORUM_NAME}}" />
+    <meta name="twitter:description" content="閱讀 {{FORUM_NAME}} 上的貼文、圖片與留言討論，參與匿名社群交流。" />
+    <meta name="twitter:image" content="{{FORUM_URL}}/asset/logo.png" />
     <title>貼文｜{{FORUM_NAME}}</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        "name": "貼文｜{{FORUM_NAME_JSON}}",
+        "url": "{{CANONICAL_URL_JSON}}",
+        "description": "閱讀 {{FORUM_NAME_JSON}} 上的貼文、圖片與留言討論。",
+        "inLanguage": "zh-Hant",
+        "isPartOf": {
+          "@type": "WebSite",
+          "name": "{{FORUM_NAME_JSON}}",
+          "url": "{{FORUM_URL_JSON}}/forum"
+        }
+      }
+    </script>
     <!--
       RSS 2.0 訂閱連結（後端 /feed.xml）。放在公開頁的殼層，讓瀏覽器與閱讀器
       在這一頁就能發現它 —— 訂閱的是全站動態，不是這一頁的內容。
@@ -49,7 +78,7 @@
         --bg: #fff;
         --line: #e7e7e7;
         --text: #101010;
-        --muted: #777;
+        --muted: #6b7280;
         --accent: #111;
       }
 

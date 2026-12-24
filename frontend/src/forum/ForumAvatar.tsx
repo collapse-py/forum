@@ -53,14 +53,23 @@ export interface ForumAvatarProps {
 }
 
 export function ForumAvatar({ url, name, className, href, label }: ForumAvatarProps) {
-  const initial = (name.trim() || t('post.authorAnonymous')).charAt(0);
+  const accessibleName = name.trim() || t('post.authorAnonymous');
+  const initial = accessibleName.charAt(0);
   const image = url ? (
-    <img className="avatar-image" src={url} alt={label ?? ''} loading="lazy" decoding="async" />
+    <img
+      className="avatar-image"
+      src={url}
+      alt={label ?? ''}
+      width={40}
+      height={40}
+      loading="lazy"
+      decoding="async"
+    />
   ) : null;
 
   if (href) {
     return (
-      <a className={className} href={href}>
+      <a className={className} href={href} aria-label={label ?? accessibleName}>
         {image ?? initial}
       </a>
     );
