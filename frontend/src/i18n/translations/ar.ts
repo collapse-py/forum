@@ -1431,6 +1431,7 @@ export const ar: Record<MessageKey, string> = {
   'settings.preferences': 'التفضيلات',
   'settings.language': 'اللغة',
   'settings.adminSection': 'الإدارة',
+  'settings.version': 'إصدار الواجهة',
   'title.search': 'بحث｜{site}',
   'bottomNav.search': 'بحث',
   'search.idleTitle': 'ابحث عن المنشورات والمواضيع',

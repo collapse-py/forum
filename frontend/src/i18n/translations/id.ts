@@ -1431,6 +1431,7 @@ export const id: Record<MessageKey, string> = {
   'settings.preferences': 'Preferensi',
   'settings.language': 'Bahasa',
   'settings.adminSection': 'Admin',
+  'settings.version': 'Versi frontend',
   'title.search': 'Cari｜{site}',
   'bottomNav.search': 'Cari',
   'search.idleTitle': 'Temukan postingan dan topik',

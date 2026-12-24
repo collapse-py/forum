@@ -176,6 +176,17 @@ function emitFrontendVersion(): Plugin {
 export default defineConfig({
   base: '/',
   /*
+   * 把 package.json 的前台版本編譯進 JS，讓設定頁的「管理」區塊能直接顯示
+   * 目前實際載入的前台版本（Android OTA 更新後特別需要能肉眼確認）。
+   * 與 emitFrontendVersion() 共用同一個版本來源，避免兩邊漂移。
+   */
+  define: {
+    __FORUM_FRONTEND_VERSION__: JSON.stringify(
+      (JSON.parse(readFileSync(resolve(projectRoot, 'package.json'), 'utf8')) as { version: string })
+        .version
+    ),
+  },
+  /*
    * 開發模式的後端代理。少了這一組，npm run dev 會回到「開箱即壞」的狀態 ——
    * 那一度是真的（KNOWN_ISSUES.md 的 D 節曾經記著這件事），設定補上之後才不再是
    * 問題，因此這段說明留著，讓下一個想刪掉它的人看得出來自己刪了什麼。

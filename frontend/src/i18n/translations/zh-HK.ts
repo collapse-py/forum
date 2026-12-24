@@ -1431,6 +1431,7 @@ export const zhHK: Record<MessageKey, string> = {
   'settings.preferences': '偏好設定',
   'settings.language': '語言',
   'settings.adminSection': '管理',
+  'settings.version': '前台版本',
   'title.search': '搜尋｜{site}',
   'bottomNav.search': '搜尋',
   'search.idleTitle': '尋找貼文與話題',

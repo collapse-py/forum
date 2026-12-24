@@ -1431,6 +1431,7 @@ export const th: Record<MessageKey, string> = {
   'settings.preferences': 'การตั้งค่าส่วนตัว',
   'settings.language': 'ภาษา',
   'settings.adminSection': 'ผู้ดูแล',
+  'settings.version': 'เวอร์ชันฟรอนต์เอนด์',
   'title.search': 'ค้นหา｜{site}',
   'bottomNav.search': 'ค้นหา',
   'search.idleTitle': 'ค้นหาโพสต์และหัวข้อ',

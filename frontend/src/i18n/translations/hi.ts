@@ -1431,6 +1431,7 @@ export const hi: Record<MessageKey, string> = {
   'settings.preferences': 'प्राथमिकताएँ',
   'settings.language': 'भाषा',
   'settings.adminSection': 'प्रशासन',
+  'settings.version': 'फ़्रंटएंड संस्करण',
   'title.search': 'खोजें｜{site}',
   'bottomNav.search': 'खोजें',
   'search.idleTitle': 'पोस्ट और विषय खोजें',

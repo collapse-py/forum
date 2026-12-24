@@ -1431,6 +1431,7 @@ export const vi: Record<MessageKey, string> = {
   'settings.preferences': 'Tùy chọn',
   'settings.language': 'Ngôn ngữ',
   'settings.adminSection': 'Quản trị',
+  'settings.version': 'Phiên bản giao diện',
   'title.search': 'Tìm kiếm｜{site}',
   'bottomNav.search': 'Tìm kiếm',
   'search.idleTitle': 'Tìm bài đăng và chủ đề',

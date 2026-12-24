@@ -1431,6 +1431,7 @@ export const ptBR: Record<MessageKey, string> = {
   'settings.preferences': 'Preferências',
   'settings.language': 'Idioma',
   'settings.adminSection': 'Administração',
+  'settings.version': 'Versão do frontend',
   'title.search': 'Buscar｜{site}',
   'bottomNav.search': 'Buscar',
   'search.idleTitle': 'Encontre publicações e tópicos',

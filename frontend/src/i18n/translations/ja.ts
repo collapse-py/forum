@@ -1085,6 +1085,7 @@ export const ja: Record<MessageKey, string> = {
   'settings.preferences': '環境設定',
   'settings.language': '言語',
   'settings.adminSection': '管理',
+  'settings.version': 'フロントエンド版',
   'title.search': '検索｜{site}',
   'bottomNav.search': '検索',
   'search.idleTitle': '投稿とトピックを探す',

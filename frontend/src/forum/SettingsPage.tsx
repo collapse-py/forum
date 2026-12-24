@@ -31,6 +31,8 @@ import { ForumAvatar } from './ForumAvatar';
 import { BottomNav, ForumNav, ForumShell, usePwaInstall, type AuthState } from './shell';
 import { useMediaTokenRelease } from './useMediaTokenRelease';
 
+declare const __FORUM_FRONTEND_VERSION__: string;
+
 type Phase = 'checking' | 'anonymous' | 'ready' | 'error';
 
 function authLabels(): { loggedIn: string; loggedOut: string; error: string } {
@@ -207,6 +209,32 @@ export function SettingsPage() {
           </section>
         ) : null}
 
+        {phase === 'anonymous' || phase === 'ready' ? (
+          <section className="settings-section" aria-labelledby="settings-admin-heading">
+            <h2 className="settings-section__title" id="settings-admin-heading">
+              {t('settings.adminSection')}
+            </h2>
+            <div className="settings-list">
+              {isAdmin ? (
+                <a className="settings-row" href="/admin">
+                  <span className="settings-row__icon" aria-hidden="true">
+                    <ForumGlyph name="settings" />
+                  </span>
+                  <span className="settings-row__label">{t('profile.actionAdmin')}</span>
+                  <ForumGlyph name="chevron_right" className="settings-row__chevron" />
+                </a>
+              ) : null}
+              <div className="settings-row settings-row--static">
+                <span className="settings-row__icon" aria-hidden="true">
+                  <ForumGlyph name="check_circle" />
+                </span>
+                <span className="settings-row__label">{t('settings.version')}</span>
+                <span className="settings-row__value">{__FORUM_FRONTEND_VERSION__}</span>
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         {phase === 'ready' ? (
           <>
             <section className="settings-account" aria-labelledby="settings-account-name">
@@ -326,23 +354,6 @@ export function SettingsPage() {
                 </label>
               </div>
             </section>
-
-            {isAdmin ? (
-              <section className="settings-section" aria-labelledby="settings-admin-heading">
-                <h2 className="settings-section__title" id="settings-admin-heading">
-                  {t('settings.adminSection')}
-                </h2>
-                <div className="settings-list">
-                  <a className="settings-row" href="/admin">
-                    <span className="settings-row__icon" aria-hidden="true">
-                      <ForumGlyph name="settings" />
-                    </span>
-                    <span className="settings-row__label">{t('profile.actionAdmin')}</span>
-                    <ForumGlyph name="chevron_right" className="settings-row__chevron" />
-                  </a>
-                </div>
-              </section>
-            ) : null}
 
             <div className="settings-logout-wrap">
               <button

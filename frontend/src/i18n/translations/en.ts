@@ -1026,6 +1026,7 @@ export const en: Record<MessageKey, string> = {
   'settings.preferences': 'Preferences',
   'settings.language': 'Language',
   'settings.adminSection': 'Admin',
+  'settings.version': 'Frontend version',
   'title.search': 'Search｜{site}',
   'bottomNav.search': 'Search',
   'search.idleTitle': 'Find posts and topics',

@@ -1431,6 +1431,7 @@ export const es: Record<MessageKey, string> = {
   'settings.preferences': 'Preferencias',
   'settings.language': 'Idioma',
   'settings.adminSection': 'Administración',
+  'settings.version': 'Versión del frontend',
   'title.search': 'Buscar｜{site}',
   'bottomNav.search': 'Buscar',
   'search.idleTitle': 'Encuentra publicaciones y temas',

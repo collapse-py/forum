@@ -1088,6 +1088,7 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.preferences': '偏好设置',
   'settings.language': '语言',
   'settings.adminSection': '管理',
+  'settings.version': '前台版本',
   'title.search': '搜索｜{site}',
   'bottomNav.search': '搜索',
   'search.idleTitle': '寻找贴文与话题',

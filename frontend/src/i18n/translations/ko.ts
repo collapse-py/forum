@@ -1431,6 +1431,7 @@ export const ko: Record<MessageKey, string> = {
   'settings.preferences': '환경설정',
   'settings.language': '언어',
   'settings.adminSection': '관리',
+  'settings.version': '프런트엔드 버전',
   'title.search': '검색｜{site}',
   'bottomNav.search': '검색',
   'search.idleTitle': '게시물과 주제 찾기',

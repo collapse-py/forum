@@ -1431,6 +1431,7 @@ export const ru: Record<MessageKey, string> = {
   'settings.preferences': 'Предпочтения',
   'settings.language': 'Язык',
   'settings.adminSection': 'Администрирование',
+  'settings.version': 'Версия интерфейса',
   'title.search': 'Поиск｜{site}',
   'bottomNav.search': 'Поиск',
   'search.idleTitle': 'Найдите публикации и темы',
