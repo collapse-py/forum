@@ -13,6 +13,9 @@ backend/config/*service-account*.json
 # `server.log.1` 這類副本（本機就有 52 MB 的一份），內容含請求與位址細節，
 # 也不該進版控。
 server.log*
+# 啟動後端時若把 stderr 另存（./server 2> server.err.log）會留下這個檔；
+# 它同樣是執行期日誌，不進版控，也不該讓發佈腳本誤判工作樹不乾淨。
+server.err.log
 
 # 前端相依套件。React 版帶進 node_modules 後，這一項從「建議」變成「必須」：
 # 沒有它，npm 裝的幾百 MB 會跟著進版控。
