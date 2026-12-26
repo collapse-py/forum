@@ -61,7 +61,7 @@ Copy-Item files_server\config.conf.example  files_server\config.conf
 | `ALLOWED_ADMIN_EMAIL` | 空 | 逗號分隔。載入與比對**雙邊**都做 TrimSpace + ToLower |
 | `AUTHOR_KEY_SECRET` | 空 | 對外作者識別碼的 HMAC 秘密（`HMAC-SHA256(secret, email)`）。留空時識別碼退回舊形態 `SHA-256(email)` —— 仍可被離線枚舉還原，`-check` 會警告但不讓啟動失敗。生成方式見 `backend/config/config.conf.example` |
 | `PUSH_FCM_SERVICE_ACCOUNT_FILE` | 空（停用） | Firebase service account JSON 的路徑。**只有 Android 推播（FCM HTTP v1）用**。留空＝推播停用（其他功能不受影響）；設定了卻讀不到或格式錯誤時啟動只記一筆警告並停用推播。iOS APNs 不實作。申請方式見 [`ANDROID_PUSH.md`](ANDROID_PUSH.md) |
-| `LOG_LEVEL` / `LOG_FILE` / `LOG_FORMAT` | `INFO` / `server.log` / `text` | 格式可選 `json`；輸出行格式見[日誌輸出格式](#日誌輸出格式) |
+| `LOG_LEVEL` / `LOG_FILE` / `LOG_FORMAT` | `INFO` / `logs/server.log` / `text` | 格式可選 `json`；輸出目錄須可由容器 `nonroot`（UID/GID 65532）寫入。輸出行格式見[日誌輸出格式](#日誌輸出格式) |
 | `MONITOR_RETENTION_HOURS` | `24` | 監控分鐘彙總在資料庫保留幾小時 |
 | `AUDIT_RETENTION_DAYS` | `90` | 稽核紀錄保留幾天 |
 | `POST_RETENTION_DAYS` | `90` | **軟刪除的貼文保留幾天**。到期後會被硬刪（連同留言、按讚、收藏、檢舉工單），**不可逆** |

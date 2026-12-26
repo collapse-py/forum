@@ -328,7 +328,7 @@ PUSH_FCM_SERVICE_ACCOUNT_FILE=
 # ------------------------------------------------------------
 # 預設 INFO。WARN 以上預設輸出到 LOG_FILE。
 LOG_LEVEL=INFO
-LOG_FILE=server.log
+LOG_FILE=logs/server.log
 # "text"（人眼可讀）或 "json"（給日誌收集系統）。
 LOG_FORMAT=text
 # 日誌檔輪替：目前檔寫到 LOG_MAX_SIZE_MB 時改名為 <LOG_FILE>.1，既有 .1
