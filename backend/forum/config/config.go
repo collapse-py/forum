@@ -263,6 +263,12 @@ type Config struct {
 	//   "required" 要求 /api/* 必須加密（握手、sendBeacon、WebSocket、CSV 匯出除外）
 	// 詳見 httpapi/apicrypto.go 的協定說明與 docs/API.md。
 	ApiEncryptionMode     string // API_ENCRYPTION_MODE（預設 optional）
+	// ApiEncryptionSecret 是多實例部署時共用的 API 加密私鑰
+	// （API_ENCRYPTION_SECRET，base64url 編碼的 32 bytes P-256 私鑰）。
+	// 留空時沿用既有行為：每個行程啟動時隨機產生一把；設定後所有實例
+	// 的握手 keyId 與公鑰一致，避免負載平衡把握手與其它 API 請求分到不同
+	// 實例而回 409 unknown-key。屬高敏感憑證，不寫日誌、不進版控。
+	ApiEncryptionSecret   string // API_ENCRYPTION_SECRET（留空＝每行程隨機）
 	ESURL                 string // ES_URL（留空＝不啟用 Elasticsearch，搜尋退回 MySQL LIKE）
 	ESIndex               string // ES_INDEX（預設 forum_posts）
 	ESUsername            string // ES_USERNAME（ES 的 Basic Auth 帳號，留空＝不驗證）
@@ -514,6 +520,10 @@ func Load(path string) (Config, error) {
 			default:
 				cfg.ApiEncryptionMode = "optional"
 			}
+		case "API_ENCRYPTION_SECRET":
+			// 敏感值：原樣載入，不寫日誌。格式由 httpapi.ensureAPICrypto 驗證，
+			// 無效值會退回隨機金鑰並記錄警告，不讓後端啟動失敗。
+			cfg.ApiEncryptionSecret = val
 		case "ES_URL":
 			// 去掉尾斜線：es 套件會以 baseURL + "/{index}" 組出路徑，
 			// 留著尾斜線會變成 "//forum_posts"（ES 容忍但 log 很難看）。

@@ -103,6 +103,43 @@ func TestAPICryptoHandshake(t *testing.T) {
 	}
 }
 
+func TestAPICryptoSharedSecretAcrossInstances(t *testing.T) {
+	secret := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
+	first := &Server{cfg: config.Config{ApiEncryptionMode: "optional", ApiEncryptionSecret: secret}}
+	second := &Server{cfg: config.Config{ApiEncryptionMode: "optional", ApiEncryptionSecret: secret}}
+	stateOne := first.ensureAPICrypto()
+	stateTwo := second.ensureAPICrypto()
+	if stateOne == nil || stateTwo == nil {
+		t.Fatal("ensureAPICrypto 回 nil")
+	}
+	if stateOne.keyID != stateTwo.keyID || !bytes.Equal(stateOne.publicBytes, stateTwo.publicBytes) {
+		t.Fatalf("共用私鑰產生不同握手：%s vs %s", stateOne.keyID, stateTwo.keyID)
+	}
+	rec := httptest.NewRecorder()
+	second.handleCryptoHandshake(rec, httptest.NewRequest(http.MethodGet, "/api/crypto/handshake", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), stateOne.keyID) {
+		t.Fatalf("第二個實例握手不使用共用 keyId：%d %s", rec.Code, rec.Body.String())
+	}
+	session := newCryptoTestSession(t, stateOne)
+	nonce := bytes.Repeat([]byte{9}, 12)
+	plaintext := []byte(`{"hello":"多實例"}`)
+	req := session.request(t, stateTwo, http.MethodPost, "/api/test", plaintext, nonce)
+	var gotBody string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		writeOK(w, map[string]string{"echo": gotBody})
+	})
+	rec = httptest.NewRecorder()
+	second.apiCryptoMiddleware(handler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("跨實例加密請求失敗 status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if gotBody != string(plaintext) {
+		t.Fatalf("跨實例解密內容不符：%q", gotBody)
+	}
+}
+
 func TestAPICryptoRoundTrip(t *testing.T) {
 	srv := &Server{cfg: config.Config{ApiEncryptionMode: "optional"}}
 	state := srv.ensureAPICrypto()

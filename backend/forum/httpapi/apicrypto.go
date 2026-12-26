@@ -127,11 +127,7 @@ func (c *apiReplayCache) checkAndAdd(nonce string, now time.Time) bool {
 	return true
 }
 
-func newAPICrypto() (*apiCrypto, error) {
-	private, err := ecdh.P256().GenerateKey(cryptorand.Reader)
-	if err != nil {
-		return nil, err
-	}
+func apiCryptoFromPrivate(private *ecdh.PrivateKey) *apiCrypto {
 	publicBytes := private.PublicKey().Bytes()
 	sum := sha256.Sum256(publicBytes)
 	return &apiCrypto{
@@ -139,14 +135,32 @@ func newAPICrypto() (*apiCrypto, error) {
 		private:     private,
 		publicBytes: publicBytes,
 		replays:     newAPIReplayCache(),
-	}, nil
+	}
+}
+
+func newAPICrypto(secret string) (*apiCrypto, error) {
+	if strings.TrimSpace(secret) != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(secret))
+		if err == nil && len(raw) == 32 {
+			private, err := ecdh.P256().NewPrivateKey(raw)
+			if err == nil {
+				return apiCryptoFromPrivate(private), nil
+			}
+		}
+		logger.Warnf("[CRYPTO] API_ENCRYPTION_SECRET 不是有效的 base64url P-256 私鑰（需 32 bytes）；改為每個行程隨機產生")
+	}
+	private, err := ecdh.P256().GenerateKey(cryptorand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return apiCryptoFromPrivate(private), nil
 }
 
 // ensureAPICrypto 以 sync.Once 延遲初始化。Handler() 可能在以 struct literal
 // 構造的測試 Server 上被呼叫，因此不能假設 NewServer 一定跑過。
 func (s *Server) ensureAPICrypto() *apiCrypto {
 	s.apiCryptoOnce.Do(func() {
-		state, err := newAPICrypto()
+		state, err := newAPICrypto(s.cfg.ApiEncryptionSecret)
 		if err != nil {
 			logger.Errorf("[CRYPTO] 產生 API 加密金鑰失敗：%v", err)
 			return

@@ -36,6 +36,12 @@
 | `required` | `/api/*`（豁免路徑除外）未帶加密標頭回 **426** `API encryption required` |
 | `off` | 停用中介層，握手端點回 404 |
 
+多實例／負載平衡部署必須在所有後端設定同一把 `API_ENCRYPTION_SECRET`
+（base64url 編碼的 32 bytes P-256 私鑰，可用 `openssl ecparam -name prime256v1 -genkey -noout | openssl pkey -outform DER | tail -c 32 | base64url` 產生）。
+留空時每個行程會各自隨機產生一把，握手與後續請求被分到不同實例時會回
+**409** `X-Forum-Crypto-Error: unknown-key`。這把私鑰是高敏感憑證，
+不要提交進版控；輪替時所有實例需一起更新並重啟。
+
 豁免路徑（不加密）：`/api/crypto/handshake`、`/api/forum/image-tokens/release`、
 `/api/forum/notifications/ws`、`/api/admin/export/*`。multipart 上傳
 （`POST /api/forum/images`）只加密標頭與回應，請求 body 維持明文。
